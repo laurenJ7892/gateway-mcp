@@ -71,3 +71,17 @@ Evaluation: Applied. `count_words` runs with no approval. `most_common_word` nee
 Commit:
 
 Date:
+
+## Ungrounded text
+
+[Ungrounded text](ungrounded-text.md)
+
+Threat: A model can invent a `text` argument that never appeared in the user request.
+
+Measure: `RequestGrounding` reads the prompt for one `generation_id` from `GATEWAY_USER_REQUEST_FILE`. The call runs only when every stripped string argument equals that prompt and the call carries that grant's token.
+
+Evaluation: Applied. A matching `text` runs. A different `text` is blocked before the tool runs. A call cannot use another generation's prompt.
+
+Commit:
+
+Date:

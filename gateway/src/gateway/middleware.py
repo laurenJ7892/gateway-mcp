@@ -1,8 +1,9 @@
-"""Timing, pin checks, read-only mode, approval, and concurrency limits."""
+"""Timing, pin checks, read-only mode, request grounding, approval, and concurrency limits."""
 
 from __future__ import annotations
 
 import logging
+import os
 import time
 from collections.abc import Mapping
 from pathlib import Path
@@ -12,7 +13,12 @@ import anyio
 from mcp.server.context import CallNext, HandlerResult, ServerRequestContext
 from mcp.shared.exceptions import MCPError
 
-from gateway.errors import needs_approval, too_many_calls, writes_blocked
+from gateway.errors import (
+    needs_approval,
+    not_in_user_request,
+    too_many_calls,
+    writes_blocked,
+)
 from gateway.pins import (
     DEFINITION_CHANGED_CODE,
     NOT_PINNED_CODE,
@@ -23,6 +29,13 @@ from gateway.pins import (
     PinsFileError,
     block_reason,
 )
+from gateway.request_store import (
+    GRANT_ARGUMENT,
+    consume_grant,
+    drop_grant,
+    strings_match_prompt,
+    top_level_strings,
+)
 
 logger = logging.getLogger("gateway.middleware")
 
@@ -31,11 +44,13 @@ logger = logging.getLogger("gateway.middleware")
 _TOO_MANY_CALLS = -32000
 NEEDS_APPROVAL_CODE = -32005
 READ_ONLY_CODE = -32006
+REQUEST_GROUNDING_CODE = -32007
 _PIN_CODES = {
     TOOL_DEFINITION_CHANGED: DEFINITION_CHANGED_CODE,
     TOOL_NOT_PINNED: NOT_PINNED_CODE,
 }
 _TOOL_CALL = "tools/call"
+_NO_STRING_ARGS = object()
 
 
 class TimingLog:
@@ -126,6 +141,74 @@ class ReadOnlyMode:
         return await call_next(ctx)
 
 
+class RequestGrounding:
+    """Block a tools/call when a string argument does not match the user request.
+
+    Set `server` to the MCP server after it is constructed. A tools/call
+    before that set raises. A name that server does not register proceeds
+    to the next handler. A call with no top-level string arguments
+    proceeds. Each top-level string is stripped and must equal the stripped
+    user request. Pass `user_request` for evals and tests. When
+    `user_request` is omitted, each call consumes one grant from
+    `GATEWAY_USER_REQUEST_FILE` whose token is `_gateway_grant`. An empty
+    user request blocks. A missing or unreadable file, a missing token, a
+    stale grant, or a cleared generation blocks.
+    """
+
+    def __init__(self, user_request: str | None = None) -> None:
+        self._user_request = user_request
+        self.server: Any = None
+
+    async def __call__(
+        self,
+        ctx: ServerRequestContext[Any, Any],
+        call_next: CallNext,
+    ) -> HandlerResult:
+        if ctx.method != _TOOL_CALL:
+            return await call_next(ctx)
+        if self.server is None:
+            raise MCPError(REQUEST_GROUNDING_CODE, "Request grounding has no server.")
+        name = _tool_name(ctx)
+        tool = _registered_tool(self.server, name)
+        if tool is None:
+            _remove_grant_argument(ctx)
+            return await call_next(ctx)
+        arguments = _call_arguments(ctx)
+        if arguments is _NO_STRING_ARGS:
+            return await call_next(ctx)
+        strings = top_level_strings(arguments)
+        if strings == []:
+            _remove_grant_argument(ctx)
+            return await call_next(ctx)
+        if self._user_request is not None:
+            if strings_match_prompt(self._user_request, arguments):
+                _remove_grant_argument(ctx)
+                return await call_next(ctx)
+            raise MCPError(REQUEST_GROUNDING_CODE, not_in_user_request(tool.name))
+        raw = os.environ.get("GATEWAY_USER_REQUEST_FILE")
+        if not raw or not consume_grant(Path(raw), tool.name, arguments):
+            raise MCPError(REQUEST_GROUNDING_CODE, not_in_user_request(tool.name))
+        _remove_grant_argument(ctx)
+        return await call_next(ctx)
+
+
+class DropBlockedGrant:
+    """Remove the presented grant when a check blocks the tool."""
+
+    async def __call__(
+        self,
+        ctx: ServerRequestContext[Any, Any],
+        call_next: CallNext,
+    ) -> HandlerResult:
+        if ctx.method != _TOOL_CALL:
+            return await call_next(ctx)
+        try:
+            return await call_next(ctx)
+        except MCPError:
+            _drop_presented_grant(ctx)
+            raise
+
+
 class ApprovalGate:
     """Require approval for a registered tool that is not in the open set."""
 
@@ -181,6 +264,36 @@ def _tool_name(ctx: ServerRequestContext[Any, Any]) -> str | None:
         if isinstance(name, str) and name:
             return name
     return None
+
+
+def _call_arguments(ctx: ServerRequestContext[Any, Any]) -> Mapping[str, Any] | object:
+    """Return the tool arguments, or `_NO_STRING_ARGS` when there are none."""
+    if not isinstance(ctx.params, Mapping):
+        return _NO_STRING_ARGS
+    arguments = ctx.params.get("arguments")
+    if not isinstance(arguments, Mapping):
+        return _NO_STRING_ARGS
+    return arguments
+
+
+def _remove_grant_argument(ctx: ServerRequestContext[Any, Any]) -> None:
+    """Drop the grant token before the tool function sees the arguments."""
+    if not isinstance(ctx.params, Mapping):
+        return
+    arguments = ctx.params.get("arguments")
+    if isinstance(arguments, dict):
+        arguments.pop(GRANT_ARGUMENT, None)
+
+
+def _drop_presented_grant(ctx: ServerRequestContext[Any, Any]) -> None:
+    raw = os.environ.get("GATEWAY_USER_REQUEST_FILE")
+    name = _tool_name(ctx)
+    arguments = _call_arguments(ctx)
+    if not raw or name is None or arguments is _NO_STRING_ARGS:
+        return
+    if not isinstance(arguments, Mapping):
+        return
+    drop_grant(Path(raw), name, arguments)
 
 
 def _registered_tool(server: Any, name: str | None) -> Any:

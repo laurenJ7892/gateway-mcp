@@ -116,7 +116,9 @@ class ApproveToolTests(unittest.TestCase):
                 version="0.1.0",
             )
             on_disk = load_pins(path)
+            mode = path.stat().st_mode & 0o777
 
+        self.assertEqual(mode, 0o600)
         self.assertEqual(
             saved,
             {

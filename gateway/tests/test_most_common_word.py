@@ -1,6 +1,8 @@
 import asyncio
+import json
 import unittest
 
+from host_request import grounded_arguments, grounded_request
 from mcp import Client
 from mcp.shared.exceptions import MCPError
 
@@ -22,14 +24,22 @@ def _run(coro):
 
 class MostCommonWordTests(unittest.TestCase):
     def test_call_needs_human_approval(self) -> None:
+        text = "one\ttwo\none"
+
         async def call() -> None:
-            async with Client(mcp) as client:
-                with self.assertRaises(MCPError) as caught:
-                    await client.call_tool(
-                        "most_common_word", {"text": "  one\ttwo\none  "}
-                    )
-            self.assertEqual(str(caught.exception), needs_approval("most_common_word"))
-            self.assertEqual(caught.exception.code, NEEDS_APPROVAL_CODE)
+            with grounded_request(text, "most_common_word") as path:
+                arguments = grounded_arguments(path, text)
+                async with Client(mcp) as client:
+                    for _ in range(2):
+                        with self.assertRaises(MCPError) as caught:
+                            await client.call_tool("most_common_word", arguments)
+                        self.assertEqual(
+                            str(caught.exception), needs_approval("most_common_word")
+                        )
+                        self.assertEqual(caught.exception.code, NEEDS_APPROVAL_CODE)
+                self.assertEqual(
+                    json.loads(path.read_text(encoding="utf-8"))["grants"], []
+                )
 
         _run(call())
 

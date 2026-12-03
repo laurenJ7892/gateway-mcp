@@ -8,10 +8,12 @@ Run these commands in this directory.
 
 ```bash
 uv sync
-uv run python -m gateway.server
+../.cursor/run-gateway-mcp.sh
 ```
 
-`uv sync` installs the dependencies into `.venv`. The process waits on stdin for MCP messages.
+`uv sync` installs the dependencies into `.venv`. The wrapper sets `GATEWAY_USER_REQUEST_FILE` to `~/.cursor/agent-trust-gateway/user-request` and starts the server. `.cursor/mcp.json` points Cursor at that wrapper. The process waits on stdin for MCP messages. Starting `python -m gateway.server` without `GATEWAY_USER_REQUEST_FILE` exits with status code 1.
+
+Cursor's `beforeSubmitPrompt` hook reads JSON on stdin and stores the `prompt` field under that payload's `generation_id` in `~/.cursor/agent-trust-gateway/user-request`. The file is a JSON object of prompts and one-time grants. The hook replaces that id only. Other ids stay. The hook prints `{"continue":true}` when it finishes. If Cursor kills the hook, chat continues. That generation has no prompt, so a `tools/call` with a string argument is blocked. `preToolUse` writes one grant when the arguments match that generation, and adds that grant's token to the call. `beforeMCPExecution` allows the call only when that token belongs to the same generation. It denies the call when the arguments do not match, or when the token is missing. A call that reaches the server without that token is blocked. `stop` removes that generation. An approval block or a full call slot removes that grant.
 
 The tool, the errors, and the middleware are in [Word counter reference](reference.md). [Changelog](CHANGELOG.md) lists the changes to `count_words`.
 
@@ -33,7 +35,7 @@ The command prints `accepted`, the tool name, and the hash. For a missing name s
 uv run python -m unittest discover -s tests -v
 ```
 
-The run ends with `OK` when every test passes. `laws.yaml` records the read-only rule. The server does not read that file.
+The run ends with `OK` when every test passes. `laws.yaml` records the read-only rule and the request-grounding rule. The server does not read that file.
 
 ## Run the evals
 
@@ -51,6 +53,7 @@ Run one script on its own with these commands.
 uv run python evals/count_words_eval.py
 uv run python evals/most_common_word_eval.py
 uv run python evals/read_only_eval.py
+uv run python evals/request_grounding_eval.py
 uv run python evals/tool_description_eval.py
 uv run python evals/tool_definition_eval.py
 ```
@@ -83,6 +86,15 @@ pass  most_common_word re-approved call allowed
 ```text
 pass  count_words allowed in read-only mode
 pass  write_file blocked in read-only mode
+```
+
+`uv run python evals/request_grounding_eval.py` prints these lines when every case passes. The process exits with status code 0.
+
+```text
+pass  count_words allowed when text matches the user request
+pass  count_words blocked when text is not in the user request
+pass  count_words blocked when text is only part of the user request
+pass  count_words blocked when the user request is only part of text
 ```
 
 ### A failing run

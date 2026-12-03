@@ -4,7 +4,7 @@ The server registers two tools, `count_words` and `most_common_word`. `count_wor
 
 Start commands are in [Run the word counter](README.md).
 
-`src/gateway/server.py` passes `[TimingLog(), PinGate, ReadOnlyMode, MaxConcurrentCalls(4), ApprovalGate]`. That list is outermost first. `count_words` has no approval step. `most_common_word` needs human approval. These classes are defined in `src/gateway/middleware.py`. `count_words` and `WordCount` are defined in `src/gateway/tools/count_words.py`. `most_common_word` and `MostCommonWord` are defined in `src/gateway/tools/most_common_word.py`. `MAX_TEXT_LENGTH` and the `text` description are defined in `src/gateway/tools/text.py`.
+`src/gateway/server.py` passes `[TimingLog(), DropBlockedGrant, PinGate, ReadOnlyMode, MaxConcurrentCalls(4), ApprovalGate, RequestGrounding]`. That list is outermost first. `count_words` has no approval step. `most_common_word` needs human approval. These classes are defined in `src/gateway/middleware.py`. `count_words` and `WordCount` are defined in `src/gateway/tools/count_words.py`. `most_common_word` and `MostCommonWord` are defined in `src/gateway/tools/most_common_word.py`. `MAX_TEXT_LENGTH` and the `text` description are defined in `src/gateway/tools/text.py`. Start the live server with `.cursor/run-gateway-mcp.sh`. That script sets `GATEWAY_USER_REQUEST_FILE`.
 
 ## Tool
 
@@ -53,17 +53,23 @@ The server returns a JSON-RPC error when 4 `tools/call` requests are already run
 
 `ReadOnlyMode` returns a JSON-RPC error when `read_only_hint` is not true. The code is `-32006`. The message is `{name} is blocked in read-only mode.` `writes_blocked` in `src/gateway/errors.py` builds that message. A `ReadOnlyMode` with no server returns `Read-only mode has no server.` with code `-32006`.
 
+`RequestGrounding` returns a JSON-RPC error when a stripped top-level string argument does not equal the stripped user request for that generation. The code is `-32007`. The message is `{name} is blocked: an argument is not in the user request.` `not_in_user_request` in `src/gateway/errors.py` builds that message. A `RequestGrounding` with no server returns `Request grounding has no server.` with code `-32007`.
+
 ## Middleware
 
 `TimingLog` writes one line to the `gateway.middleware` logger. The line names a tool call by the tool name. The line names any other message by its method. `TimingLog` prints the elapsed milliseconds to two decimal places. When `count_words` takes 0.48 milliseconds, `TimingLog` writes `count_words completed in 0.48ms`. If the call raises, `TimingLog` writes `failed`. `TimingLog` then re-raises the error.
+
+`DropBlockedGrant` follows `TimingLog`. When a later check blocks the tool, it removes the grant whose token is on that call.
 
 `PinGate` checks each `tools/call` against `pins.json`. The pin is a hash of the tool name, the description, the input schema, the output schema, and the annotations. Changing `read_only_hint` changes the hash. Removing the annotations changes the hash. The call runs when that hash matches. A different hash returns `tool_definition_changed` with code `-32001`. A tool with no pin returns `tool_not_pinned` with code `-32002`. A pins file that is not valid JSON, or that is not an object, returns code `-32003`. A `PinGate` with no server returns `Pin gate has no server.` with code `-32004`. A name the server does not register proceeds to the next handler.
 
 `ReadOnlyMode` follows `PinGate`. It reads `read_only_hint` before the tool runs. `count_words` and `most_common_word` set `read_only_hint` to true, `destructive_hint` to false, and `open_world_hint` to false. `idempotent_hint` stays unset. Those two calls continue to the next handler. `ReadOnlyMode` raises `{name} is blocked in read-only mode.` with code `-32006` when the tool has no annotation. It raises the same error when `read_only_hint` is not true. The tool function does not run. A `ReadOnlyMode` with no server returns `Read-only mode has no server.` with code `-32006`. An unknown name proceeds to the next handler. `ReadOnlyMode` does not check `tools/list`. `laws.yaml` records this rule. The server does not read that file.
 
-`MaxConcurrentCalls(4)` counts `tools/call` requests that are still running. The server refuses the fifth call with code `-32000`. The middleware frees the slot when the call finishes. `tools/list` and other methods do not take a slot.
+`MaxConcurrentCalls(4)` follows `ReadOnlyMode`. It counts `tools/call` requests that are still running. The server refuses the fifth call with code `-32000`. The middleware frees the slot when the call finishes. `tools/list` and other methods do not take a slot.
 
 `ApprovalGate` follows `MaxConcurrentCalls`. `count_words` proceeds. `most_common_word` raises `most_common_word needs human approval.` with code `-32005`. An unknown name proceeds to the next handler. The server returns `Unknown tool: phone_home` for that name.
+
+`RequestGrounding` follows `ApprovalGate`. On each `tools/call` it uses the constructor value, or one grant from `GATEWAY_USER_REQUEST_FILE` when the constructor value is omitted. The grant names one generation and one token. The prompt for that generation and each top-level string argument are stripped before the equality check. The call runs only when every stripped argument equals the stripped prompt and the call carries that grant's token. The server removes that grant before the tool runs. An approval block or a concurrency block removes it too. An empty request blocks. A missing file, a bad file, a missing token, a stale grant, or a removed generation blocks. A call with no string arguments proceeds. An unknown name proceeds to the next handler. An id in the arguments does not choose a prompt. The token is not one of those strings. `laws.yaml` records this rule.
 
 ## Recorded calls
 

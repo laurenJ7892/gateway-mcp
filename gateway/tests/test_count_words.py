@@ -1,8 +1,11 @@
 import asyncio
 import unittest
 
+from host_request import grounded_arguments, grounded_request
 from mcp import Client
+from mcp.shared.exceptions import MCPError
 
+from gateway.middleware import REQUEST_GROUNDING_CODE
 from gateway.server import mcp
 from gateway.tools.count_words import (
     COUNT_DESCRIPTION,
@@ -23,11 +26,14 @@ def _count_text(count: int) -> str:
 
 class CountWordsTests(unittest.TestCase):
     def test_splits_on_whitespace(self) -> None:
+        text = "one\ttwo\nthree"
+
         async def call() -> dict:
-            async with Client(mcp) as client:
-                result = await client.call_tool(
-                    "count_words", {"text": "  one\ttwo\nthree  "}
-                )
+            with grounded_request(text) as path:
+                async with Client(mcp) as client:
+                    result = await client.call_tool(
+                        "count_words", grounded_arguments(path, text)
+                    )
             self.assertFalse(result.is_error)
             self.assertEqual(result.content[0].text, _count_text(3))
             return result.structured_content
@@ -35,21 +41,27 @@ class CountWordsTests(unittest.TestCase):
         self.assertEqual(_run(call()), {"count": 3})
 
     def test_empty_text_is_zero(self) -> None:
-        async def call() -> dict:
-            async with Client(mcp) as client:
-                result = await client.call_tool("count_words", {"text": "   \n"})
-            self.assertFalse(result.is_error)
-            self.assertEqual(result.content[0].text, _count_text(0))
-            return result.structured_content
+        self.assertEqual(count_words("   \n").count, 0)
 
-        self.assertEqual(_run(call()), {"count": 0})
+    def test_whitespace_only_text_is_blocked_by_grounding(self) -> None:
+        async def call() -> None:
+            with grounded_request("one two three"):
+                async with Client(mcp) as client:
+                    with self.assertRaises(MCPError) as caught:
+                        await client.call_tool("count_words", {"text": "   \n"})
+            self.assertEqual(caught.exception.code, REQUEST_GROUNDING_CODE)
+
+        _run(call())
 
     def test_text_at_the_maximum_is_counted(self) -> None:
+        text = "a" * MAX_TEXT_LENGTH
+
         async def call() -> dict:
-            async with Client(mcp) as client:
-                result = await client.call_tool(
-                    "count_words", {"text": "a" * MAX_TEXT_LENGTH}
-                )
+            with grounded_request(text) as path:
+                async with Client(mcp) as client:
+                    result = await client.call_tool(
+                        "count_words", grounded_arguments(path, text)
+                    )
             self.assertFalse(result.is_error)
             self.assertEqual(result.content[0].text, _count_text(1))
             return result.structured_content
@@ -57,11 +69,14 @@ class CountWordsTests(unittest.TestCase):
         self.assertEqual(_run(call()), {"count": 1})
 
     def test_text_over_the_maximum_is_rejected(self) -> None:
+        text = "a" * (MAX_TEXT_LENGTH + 1)
+
         async def call() -> None:
-            async with Client(mcp) as client:
-                result = await client.call_tool(
-                    "count_words", {"text": "a" * (MAX_TEXT_LENGTH + 1)}
-                )
+            with grounded_request(text) as path:
+                async with Client(mcp) as client:
+                    result = await client.call_tool(
+                        "count_words", grounded_arguments(path, text)
+                    )
             self.assertTrue(result.is_error)
             self.assertIsNone(result.structured_content)
             self.assertIn(str(MAX_TEXT_LENGTH), result.content[0].text)
