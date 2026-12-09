@@ -145,6 +145,8 @@ Recorded calls are in `traces/`. [First call](traces/first-call.md) records one 
 
 [002. Harness](docs/adr/002-harness.md) is proposed. The date is 2026-11-23. The first client is a script. The script lists the tools, calls the model, sends one `tools/call`, and stops on a final answer or after 4 rounds. The record names Pydantic AI as the next client, after that script works.
 
+[003. Rust server](docs/adr/003-rust-server.md) is proposed. The date is 2026-12-09. That record chooses a Rust server that uses `rmcp` over stdio to learn Rust. Stdout carries JSON-RPC messages, and logs go to stderr. Telemetry comes after the merge. A skill or an eval for tool description clarity comes after that telemetry.
+
 The first client's repo is [mcp-client](https://github.com/laurenJ7892/mcp-client). `model-client` sends one prompt to `grok-4.7`. It runs each tool call through this gateway. The run command is in the [mcp-client README](https://github.com/laurenJ7892/mcp-client/blob/main/README.md). From the mcp-client checkout, this gateway is at `../../agent-trust-gateway/gateway`.
 
 ## Lint and format

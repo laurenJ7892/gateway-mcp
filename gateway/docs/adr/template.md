@@ -36,7 +36,7 @@ State the choice. If you have not chosen, say that. Then name the change that wo
 
 Name what a reader can inspect after the choice. Name what breaks after the choice, and name any extra work the choice adds.
 
-Copy this file to `002-kebab-title.md` in this directory for the next record. Replace `NNN` with that number. Replace every sentence under a heading.
+Copy this file to `004-kebab-title.md` in this directory for the next record. Replace `NNN` with that number. Replace every sentence under a heading.
 
 Set status to `proposed`, `accepted`, or `superseded by NNN`. When a later record replaces this one, set the old status to `superseded by NNN`. Link the new record from the old record. Link the old record from the new record.
 
