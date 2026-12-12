@@ -71,15 +71,9 @@ The server has no tool named `phone_home`. The server ran no tool under that nam
 
 ### Rejected arguments
 
-The same client called `count_words` with `{"text": 4}`. The schema requires a string. The server set `is_error` to true and returned no `structured_content`. The message was this text.
+The same client called `count_words` with `{"text": 4}`. The schema requires a string. The server set `is_error` to true. The server returned no `structured_content`. `count_words` did not run.
 
-```text
-Error executing tool count_words: 1 validation error for count_wordsArguments
-text
-  Input should be a valid string [type=string_type, input_value=4, input_type=int]
-```
-
-`count_words` did not run. A call with `{}` fails in the same way, because `text` is required. The message includes a documentation URL from the schema library. The server did not request that URL.
+A call with `{}` fails because `text` is required. The server set `is_error` to true. `count_words` did not run.
 
 ### Instructions in the text
 

@@ -7,8 +7,8 @@ laws:
     error_code: -32006
     error_message: "{name} is blocked in read-only mode."
     unknown_name: proceeds
-    eval: evals/read_only_eval.py
-    tests: tests/test_read_only.py
+    eval: rust/src/evals.rs
+    tests: rust/src/server.rs
   - id: request-grounding
     text: A call with top-level string arguments runs only when each stripped string equals the stripped user request for that generation. An empty user request blocks. The server consumes one grant from GATEWAY_USER_REQUEST_FILE when the call carries that grant's token. A call without the token is blocked. The check runs before the tool runs.
     on: tools/call
@@ -16,5 +16,5 @@ laws:
     error_message: "{name} is blocked: an argument is not in the user request."
     unknown_name: proceeds
     no_string_args: proceeds
-    eval: evals/request_grounding_eval.py
-    tests: tests/test_request_grounding.py
+    eval: rust/src/evals.rs
+    tests: rust/src/server.rs and rust/src/grants.rs

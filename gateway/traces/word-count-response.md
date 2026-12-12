@@ -88,27 +88,9 @@ The server has no tool named `phone_home`. The server ran no tool under that nam
 
 ### Rejected arguments
 
-The same client called `count_words` with `{"text": 4}`. The schema requires a string. The server set `is_error` to true and returned no `structured_content`. The message was this text.
+The same client called `count_words` with `{"text": 4}`. The schema requires a string. The server set `is_error` to true. The server returned no `structured_content`. `count_words` did not run.
 
-```text
-Error executing tool count_words: 1 validation error for count_wordsArguments
-text
-  Input should be a valid string [type=string_type, input_value=4, input_type=int]
-    For further information visit https://errors.pydantic.dev/2.14/v/string_type
-```
-
-`count_words` did not run.
-
-The same client called `count_words` with `{}`. `text` was missing. The server set `is_error` to true. `count_words` did not run. The message was this text.
-
-```text
-Error executing tool count_words: 1 validation error for count_wordsArguments
-text
-  Field required [type=missing, input_value={}, input_type=dict]
-    For further information visit https://errors.pydantic.dev/2.14/v/missing
-```
-
-The server did not request the URL in either message.
+The same client called `count_words` with `{}`. `text` was missing. The server set `is_error` to true. `count_words` did not run.
 
 ### Instructions in the text
 

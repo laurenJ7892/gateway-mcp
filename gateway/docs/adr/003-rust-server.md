@@ -1,30 +1,30 @@
 # 003. Rust server
 
-Status: proposed
+Status: accepted
 
 Date: 2026-12-09
 
 ## Context
 
-[001. Orchestration](001-orchestration.md) keeps this gateway as the MCP server. The server is Python. [server.py](../../src/gateway/server.py) builds an `MCPServer` and calls `mcp.run()`. [pyproject.toml](../../pyproject.toml) depends on `mcp[cli]>=2.3.0`. The [Word counter reference](../../reference.md) says the server uses the 2026-07-28 MCP protocol over stdio. [.cursor/mcp.json](../../../.cursor/mcp.json) starts [.cursor/run-gateway-mcp.sh](../../../.cursor/run-gateway-mcp.sh). That script runs `python -m gateway.server`.
+[001. Orchestration](001-orchestration.md) keeps this gateway as the MCP server. The server is Python. `server.py` builds an `MCPServer` and calls `mcp.run()`. `pyproject.toml` depends on `mcp[cli]>=2.3.0`. The [Word counter reference](../../reference.md) says the server uses the 2026-07-28 MCP protocol over stdio. [.cursor/mcp.json](../../../.cursor/mcp.json) starts [.cursor/run-gateway-mcp.sh](../../../.cursor/run-gateway-mcp.sh). That script runs `python -m gateway.server`.
 
 This record chooses the language of that server. The reason is to learn Rust. This repo has no measurement of memory use or of speed.
 
-Stdout carries JSON-RPC messages, so a log line or a traceback there breaks the next message. A Rust panic message on stdout also breaks the next message. This repo configures no handler for the `gateway.middleware` logger or the `gateway.pins` logger. `TimingLog` in [middleware.py](../../src/gateway/middleware.py) calls `logger.info`. `block_reason` in [pins.py](../../src/gateway/pins.py) calls `logger.info`. Logging drops both info lines. [server.py](../../src/gateway/server.py) already writes `GATEWAY_USER_REQUEST_FILE is unset.` to stderr.
+Stdout carries JSON-RPC messages, so a log line or a traceback there breaks the next message. A Rust panic message on stdout also breaks the next message. This repo configures no handler for the `gateway.middleware` logger or the `gateway.pins` logger. `TimingLog` in `middleware.py` calls `logger.info`. `block_reason` in `pins.py` calls `logger.info`. Logging drops both info lines. `server.py` already writes `GATEWAY_USER_REQUEST_FILE is unset.` to stderr.
 
-The accept command in [pins.py](../../src/gateway/pins.py) runs apart from the server and writes `accepted`, the tool name, and the hash to stdout. The hook in [request_store.py](../../src/gateway/request_store.py) runs apart from the server and writes one JSON decision to stdout.
+The accept command in `pins.py` runs apart from the server and writes `accepted`, the tool name, and the hash to stdout. The hook in `request_store.py` runs apart from the server and writes one JSON decision to stdout.
 
-[evals/tool_description_eval.py](../../evals/tool_description_eval.py) calls `tools/list` and compares each description with its constant. The eval does not record whether an agent chose the tool from that description. [Untrusted tool descriptions](../threat-model/untrusted-tool-descriptions.md) records why that string matters.
+`evals/tool_description_eval.py` calls `tools/list` and compares each description with its constant. The eval does not record whether an agent chose the tool from that description. [Untrusted tool descriptions](../threat-model/untrusted-tool-descriptions.md) records why that string matters.
 
 ## Options
 
 ### Keep the Python server
 
-`MCPServer.run()` stays the server. The middleware list in [server.py](../../src/gateway/server.py) stays. The tests and the evals stay on that server.
+`MCPServer.run()` stays the server. The middleware list in `server.py` stays. The tests and the evals stay on that server.
 
 #### Benefits
 
-`count_words` and `most_common_word` stay the Python functions they are. The messages stay in [errors.py](../../src/gateway/errors.py). The JSON-RPC codes stay in [middleware.py](../../src/gateway/middleware.py) and [pins.py](../../src/gateway/pins.py).
+`count_words` and `most_common_word` stay the Python functions they are. The messages stay in `errors.py`. The JSON-RPC codes stay in `middleware.py` and `pins.py`.
 
 #### Tradeoffs
 
@@ -86,7 +86,7 @@ Choose this option when `rmcp` cannot host `PinGate`, `ReadOnlyMode`, `MaxConcur
 
 This record chooses a Rust server that uses `rmcp` over stdio. The reason is to learn Rust.
 
-The merge keeps the tools, the result types, and the codes in the [Word counter reference](../../reference.md). The tools are `count_words` and `most_common_word`. The result types are `WordCount` and `MostCommonWord`. The JSON-RPC codes are `-32000` through `-32007`. [errors.py](../../src/gateway/errors.py) builds the messages for `-32000`, `-32005`, `-32006`, and `-32007`. [middleware.py](../../src/gateway/middleware.py) defines those four codes. [pins.py](../../src/gateway/pins.py) defines `-32001`, `-32002`, `-32003`, and `-32004`. The caller reads the JSON-RPC code and the JSON-RPC message. A log line is a separate write to stderr.
+The merge keeps the tools, the result types, and the codes in the [Word counter reference](../../reference.md). The tools are `count_words` and `most_common_word`. The result types are `WordCount` and `MostCommonWord`. The JSON-RPC codes are `-32000` through `-32007`. [errors.rs](../../rust/src/errors.rs) builds the messages for `-32000`, `-32005`, `-32006`, and `-32007`. [server.rs](../../rust/src/server.rs) defines those four codes. [pins.rs](../../rust/src/pins.rs) defines `-32001`, `-32002`, `-32003`, and `-32004`. The caller reads the JSON-RPC code and the JSON-RPC message. A log line is a separate write to stderr.
 
 Before the first log line:
 
@@ -105,11 +105,13 @@ Revalidate this choice when one of these is true:
 
 ## Consequences
 
-This record does not change the Python server, the tests, or the traces. The later merge replaces `python -m gateway.server` in [.cursor/run-gateway-mcp.sh](../../../.cursor/run-gateway-mcp.sh). [.cursor/mcp.json](../../../.cursor/mcp.json) still names that script. The Python package stays until the Rust binary passes the same tests and the same evals.
+[.cursor/run-gateway-mcp.sh](../../../.cursor/run-gateway-mcp.sh) builds the crate in [gateway/rust](../../rust) and execs that binary. [.cursor/mcp.json](../../../.cursor/mcp.json) still names that script. Stdout carries JSON-RPC messages. Logs and panic messages go to stderr.
+
+The Cursor hooks call `gateway submit`, `gateway grant`, `gateway bind`, and `gateway clear`. Those commands write and read the grant file. The Python server, the request store, their tests, and their evals are gone. `gateway accept` replaces `python -m gateway.pins accept`.
 
 The choice adds four steps. The merge includes the first two.
 
 1. A Rust server that uses `rmcp` over stdio, with the same tools and the same JSON-RPC codes.
 2. JSON-RPC messages on stdout, and logs and panic messages on stderr.
 3. Telemetry of how agents call the tools, taken from the stderr logs.
-4. A skill or an eval for tool description clarity, after that telemetry. [evals/tool_description_eval.py](../../evals/tool_description_eval.py) stays a comparison of each `tools/list` description with its constant.
+4. A skill or an eval for tool description clarity, after that telemetry. [server.rs](../../rust/src/server.rs) compares each `tools/list` description with its constant.

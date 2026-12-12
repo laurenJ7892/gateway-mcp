@@ -2,7 +2,7 @@
 
 ## Threat
 
-A token in a config file, the process environment, or a log line can leave the process. This server has no config file. `count_words` reads no environment variable. `TimingLog` in [middleware.py](../../src/gateway/middleware.py) writes one line to the `gateway.middleware` logger. The line names the tool and the elapsed milliseconds. The client can still send a secret in `text`.
+A token in a config file, the process environment, or a log line can leave the process. This server has no config file. `count_words` reads no environment variable. `TimingLog` in [server.rs](../../rust/src/server.rs) writes one line to stderr. The line names the tool and the elapsed milliseconds. The client can still send a secret in `text`.
 
 ## Measure
 
@@ -10,8 +10,8 @@ The log line names the tool and the elapsed time. A successful result is a `Word
 
 ## Evaluation
 
-Applied for the config file, the environment, and the log line. A rejected argument can still appear in the tool error. [First call](../../traces/first-call.md) records `input_value=4` in that error. [tests/test_middleware.py](../../tests/test_middleware.py) does not yet assert that the log line omits `sk-test-secret`.
+Applied for the config file, the environment, and the log line. The tool error for a bad `text` does not include the argument value. When `text` is an integer, [server.rs](../../rust/src/server.rs) returns `Error executing tool count_words: text must be a string`. The timing line names the tool and the elapsed time. It does not include the argument text.
 
 ## Server change
 
-Add a test in [tests/test_middleware.py](../../tests/test_middleware.py). Call `tools/call` with `sk-test-secret` in the arguments. The `gateway.middleware` line for that call names the tool and the elapsed time. The line contains no `sk-test-secret`.
+Call `tools/call` with `sk-test-secret` in the arguments. The timing line in [server.rs](../../rust/src/server.rs) names the tool and the elapsed time. The line contains no `sk-test-secret`.
