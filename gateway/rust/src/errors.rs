@@ -1,16 +1,26 @@
 use rmcp::model::{ErrorCode, ErrorData};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum GatewayError {
+    #[error("Too many calls are already running. The limit is {limit}.")]
     TooManyCalls { limit: u32 },
+    #[error("tool_definition_changed")]
     DefinitionChanged,
+    #[error("tool_not_pinned")]
     NotPinned,
+    #[error("{message}")]
     PinsFile { message: String },
+    #[error("Pin gate has no server.")]
     PinGate,
+    #[error("{name} needs human approval.")]
     NeedsApproval { name: String },
+    #[error("Read-only mode has no server.")]
     ReadOnly,
+    #[error("{name} is blocked in read-only mode.")]
     WritesBlocked { name: String },
+    #[error("Request grounding has no server.")]
     RequestGrounding,
+    #[error("{name} is blocked: an argument is not in the user request.")]
     NotInUserRequest { name: String },
 }
 
@@ -29,22 +39,7 @@ impl GatewayError {
     }
 
     pub fn message(&self) -> String {
-        match self {
-            Self::TooManyCalls { limit } => {
-                format!("Too many calls are already running. The limit is {limit}.")
-            }
-            Self::DefinitionChanged => "tool_definition_changed".to_string(),
-            Self::NotPinned => "tool_not_pinned".to_string(),
-            Self::PinsFile { message } => message.clone(),
-            Self::PinGate => "Pin gate has no server.".to_string(),
-            Self::NeedsApproval { name } => format!("{name} needs human approval."),
-            Self::ReadOnly => "Read-only mode has no server.".to_string(),
-            Self::WritesBlocked { name } => format!("{name} is blocked in read-only mode."),
-            Self::RequestGrounding => "Request grounding has no server.".to_string(),
-            Self::NotInUserRequest { name } => {
-                format!("{name} is blocked: an argument is not in the user request.")
-            }
-        }
+        self.to_string()
     }
 
     pub fn to_data(&self) -> ErrorData {

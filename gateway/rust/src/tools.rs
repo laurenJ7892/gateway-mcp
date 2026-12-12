@@ -114,10 +114,20 @@ pub fn most_common_word(text: &str) -> (String, u64) {
     (best.clone(), best_count)
 }
 
+#[derive(Debug, thiserror::Error)]
 pub enum ArgError {
+    #[error("text must be a string")]
     Type,
+    #[error("text is required")]
     Missing,
+    #[error("text should have at most {} characters", MAX_TEXT_LENGTH)]
     TooLong,
+}
+
+impl ArgError {
+    pub fn for_tool(&self, name: &str) -> String {
+        format!("Error executing tool {name}: {self}")
+    }
 }
 
 pub fn require_text<'a>(arguments: Option<&'a Map<String, Value>>) -> Result<&'a str, ArgError> {

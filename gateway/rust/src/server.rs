@@ -15,9 +15,9 @@ use serde_json::{Map, Value};
 
 use crate::errors::{GatewayError, unknown_tool};
 use crate::grants::{self, GRANT_ARGUMENT};
-use crate::pins::{self, PinsFileError};
+use crate::pins;
 use crate::tools::{
-    self, ArgError, ToolBody, ToolDef, ToolHints, builtin_tools, most_common_json, require_text,
+    self, ToolBody, ToolDef, ToolHints, builtin_tools, most_common_json, require_text,
     word_count_json,
 };
 
@@ -179,8 +179,7 @@ impl Gateway {
         };
         match pins::block_reason(&self.pins, &tool) {
             Ok(None) => Ok(()),
-            Ok(Some(error)) => Err(error.to_data()),
-            Err(PinsFileError(message)) => Err(GatewayError::PinsFile { message }.to_data()),
+            Ok(Some(error)) | Err(error) => Err(error.to_data()),
         }
     }
 
@@ -301,19 +300,7 @@ fn run_tool(tool: &ToolDef, arguments: Option<&Map<String, Value>>) -> CallToolR
                 };
                 success_json(value)
             }
-            Err(ArgError::Missing) => tool_error(format!(
-                "Error executing tool {}: text is required",
-                tool.name
-            )),
-            Err(ArgError::Type) => tool_error(format!(
-                "Error executing tool {}: text must be a string",
-                tool.name
-            )),
-            Err(ArgError::TooLong) => tool_error(format!(
-                "Error executing tool {}: text should have at most {} characters",
-                tool.name,
-                tools::MAX_TEXT_LENGTH
-            )),
+            Err(error) => tool_error(error.for_tool(&tool.name)),
         },
         ToolBody::Succeed => {
             mark_ran(tool);

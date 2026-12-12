@@ -11,15 +11,6 @@ use crate::tools::{ToolDef, ToolHints, hint_value};
 
 pub const SERVER_VERSION: &str = "0.1.0";
 
-#[derive(Debug)]
-pub struct PinsFileError(pub String);
-
-impl std::fmt::Display for PinsFileError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
-
 pub struct AcceptReport {
     pub code: i32,
     pub lines: Vec<String>,
@@ -58,7 +49,7 @@ pub fn tool_hash(tool: &ToolDef) -> String {
     )
 }
 
-pub fn load_pins(path: &Path) -> Result<Map<String, Value>, PinsFileError> {
+pub fn load_pins(path: &Path) -> Result<Map<String, Value>, GatewayError> {
     if !path.exists() {
         return Ok(Map::new());
     }
@@ -66,10 +57,9 @@ pub fn load_pins(path: &Path) -> Result<Map<String, Value>, PinsFileError> {
     let value: Value = serde_json::from_str(&text).map_err(|_| invalid_json(path))?;
     match value {
         Value::Object(map) => Ok(map),
-        _ => Err(PinsFileError(format!(
-            "{} does not hold tool pins.",
-            path.display()
-        ))),
+        _ => Err(GatewayError::PinsFile {
+            message: format!("{} does not hold tool pins.", path.display()),
+        }),
     }
 }
 
@@ -78,7 +68,7 @@ pub fn approve_tool(
     tool: &ToolDef,
     version: Option<&str>,
     replace: bool,
-) -> Result<Value, PinsFileError> {
+) -> Result<Value, GatewayError> {
     let mut pins = load_pins(path)?;
     if let Some(existing) = pins.get(&tool.name) {
         if existing.is_object() && !replace {
@@ -96,7 +86,7 @@ pub fn approve_tool(
     Ok(record)
 }
 
-pub fn block_reason(path: &Path, tool: &ToolDef) -> Result<Option<GatewayError>, PinsFileError> {
+pub fn block_reason(path: &Path, tool: &ToolDef) -> Result<Option<GatewayError>, GatewayError> {
     let current = tool_hash(tool);
     let pinned = pinned_hash(&load_pins(path)?, &tool.name);
     if pinned.as_deref() == Some(current.as_str()) {
@@ -147,7 +137,7 @@ pub fn accept(path: &Path, names: &[String], tools: &[ToolDef]) -> AcceptReport 
                 report.lines.push(format!("accepted {name} {hash}"));
             }
             Err(error) => {
-                report.errors.push(error.0);
+                report.errors.push(error.to_string());
                 report.code = 1;
             }
         }
@@ -165,16 +155,20 @@ fn pinned_hash(pins: &Map<String, Value>, name: &str) -> Option<String> {
     }
 }
 
-fn write_pins(path: &Path, pins: &Map<String, Value>) -> Result<(), PinsFileError> {
+fn write_pins(path: &Path, pins: &Map<String, Value>) -> Result<(), GatewayError> {
     let text = serde_json::to_string_pretty(&Value::Object(pins.clone()))
-        .map_err(|_| PinsFileError(format!("{} is not valid JSON.", path.display())))?;
+        .map_err(|_| invalid_json(path))?;
     let mut bytes = text.into_bytes();
     bytes.push(b'\n');
-    atomic_write(path, &bytes).map_err(|error| PinsFileError(error.to_string()))
+    atomic_write(path, &bytes).map_err(|error| GatewayError::PinsFile {
+        message: error.to_string(),
+    })
 }
 
-fn invalid_json(path: &Path) -> PinsFileError {
-    PinsFileError(format!("{} is not valid JSON.", path.display()))
+fn invalid_json(path: &Path) -> GatewayError {
+    GatewayError::PinsFile {
+        message: format!("{} is not valid JSON.", path.display()),
+    }
 }
 
 #[cfg(test)]
@@ -278,9 +272,19 @@ mod tests {
         let saved = approve_tool(&path, &tool, Some(""), false).unwrap();
         assert!(saved["version"].is_null());
         fs::write(&path, "[]").unwrap();
-        assert!(load_pins(&path).unwrap_err().0.contains("does not hold"));
+        assert!(
+            load_pins(&path)
+                .unwrap_err()
+                .to_string()
+                .contains("does not hold")
+        );
         fs::write(&path, "{").unwrap();
-        assert!(load_pins(&path).unwrap_err().0.contains("not valid JSON"));
+        assert!(
+            load_pins(&path)
+                .unwrap_err()
+                .to_string()
+                .contains("not valid JSON")
+        );
     }
 
     #[test]
