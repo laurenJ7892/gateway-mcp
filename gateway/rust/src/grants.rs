@@ -17,6 +17,30 @@ pub const DENY_MESSAGE: &str =
     "The tool call is blocked because an argument does not match the user request.";
 const SERVER_NAME: &str = "gateway";
 
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("could not lock {path}: {source}")]
+    Lock {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("could not read {path}: {source}")]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("{path} is not a valid grant store: {detail}")]
+    Parse { path: PathBuf, detail: String },
+    #[error("could not write {path}: {source}")]
+    Write {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Store {
     prompts: Map<String, Value>,
@@ -74,7 +98,11 @@ pub fn user_arguments(arguments: &Map<String, Value>) -> Map<String, Value> {
         .collect()
 }
 
-pub fn consume_grant(path: &Path, tool_name: &str, arguments: &Map<String, Value>) -> bool {
+pub fn consume_grant(
+    path: &Path,
+    tool_name: &str,
+    arguments: &Map<String, Value>,
+) -> Result<bool, StoreError> {
     let plain = user_arguments(arguments);
     let wanted = canonical(&Value::Object(plain.clone()));
     let token = arguments
@@ -82,12 +110,8 @@ pub fn consume_grant(path: &Path, tool_name: &str, arguments: &Map<String, Value
         .and_then(Value::as_str)
         .filter(|token| !token.is_empty())
         .map(str::to_string);
-    let Ok(_lock) = lock(path) else {
-        return false;
-    };
-    let Some(mut store) = read_store(path) else {
-        return false;
-    };
+    let _lock = lock(path)?;
+    let mut store = read_store(path)?;
     let now = now_secs();
     let pruned = prune(&mut store, now);
     if let Some(token) = token.as_deref() {
@@ -95,17 +119,22 @@ pub fn consume_grant(path: &Path, tool_name: &str, arguments: &Map<String, Value
             grant_matches(&store, grant, tool_name, &wanted, &plain, token, now, None)
         }) {
             store.grants.remove(index);
-            return write_store(path, &store).is_ok();
+            write_store(path, &store)?;
+            return Ok(true);
         }
     }
     if pruned {
-        let _ = write_store(path, &store);
+        write_store(path, &store)?;
     }
-    false
+    Ok(false)
 }
 
-pub fn drop_grant(path: &Path, tool_name: &str, arguments: &Map<String, Value>) {
-    consume_grant(path, tool_name, arguments);
+pub fn drop_grant(
+    path: &Path,
+    tool_name: &str,
+    arguments: &Map<String, Value>,
+) -> Result<bool, StoreError> {
+    consume_grant(path, tool_name, arguments)
 }
 
 pub fn registered_tool_names() -> BTreeSet<String> {
@@ -130,14 +159,16 @@ pub fn default_request_path() -> PathBuf {
     path
 }
 
-pub fn record_prompt(path: &Path, generation_id: &str, prompt: Option<&str>) {
+pub fn record_prompt(
+    path: &Path,
+    generation_id: &str,
+    prompt: Option<&str>,
+) -> Result<(), StoreError> {
     if generation_id.is_empty() {
-        return;
+        return Ok(());
     }
-    let Ok(_lock) = lock(path) else {
-        return;
-    };
-    let mut store = read_store(path).unwrap_or_else(Store::empty);
+    let _lock = lock(path)?;
+    let mut store = read_store(path)?;
     drop_generation(&mut store, generation_id);
     if let Some(prompt) = prompt {
         store
@@ -145,37 +176,33 @@ pub fn record_prompt(path: &Path, generation_id: &str, prompt: Option<&str>) {
             .insert(generation_id.to_string(), Value::String(prompt.to_string()));
     }
     prune(&mut store, now_secs());
-    let _ = write_store(path, &store);
+    write_store(path, &store)
 }
 
-pub fn clear_generation(path: &Path, generation_id: &str) {
+pub fn clear_generation(path: &Path, generation_id: &str) -> Result<(), StoreError> {
     if generation_id.is_empty() {
-        return;
+        return Ok(());
     }
-    let Ok(_lock) = lock(path) else {
-        return;
-    };
-    let Some(mut store) = read_store(path) else {
-        return;
-    };
+    let _lock = lock(path)?;
+    let mut store = read_store(path)?;
     drop_generation(&mut store, generation_id);
     prune(&mut store, now_secs());
-    let _ = write_store(path, &store);
+    write_store(path, &store)
 }
 
-pub fn submit_prompt(path: &Path, payload: &Map<String, Value>) {
+pub fn submit_prompt(path: &Path, payload: &Map<String, Value>) -> Result<(), StoreError> {
     let Some(generation_id) = payload.get("generation_id").and_then(Value::as_str) else {
-        return;
+        return Ok(());
     };
     let prompt = payload.get("prompt").and_then(Value::as_str);
-    record_prompt(path, generation_id, prompt);
+    record_prompt(path, generation_id, prompt)
 }
 
-pub fn clear_prompt(path: &Path, payload: &Map<String, Value>) {
+pub fn clear_prompt(path: &Path, payload: &Map<String, Value>) -> Result<(), StoreError> {
     let Some(generation_id) = payload.get("generation_id").and_then(Value::as_str) else {
-        return;
+        return Ok(());
     };
-    clear_generation(path, generation_id);
+    clear_generation(path, generation_id)
 }
 
 pub fn grant_or_deny(
@@ -183,66 +210,66 @@ pub fn grant_or_deny(
     generation_id: &str,
     tool_name: &str,
     arguments: &Map<String, Value>,
-) -> bool {
-    !matches!(
-        issue(path, generation_id, tool_name, arguments),
+) -> Result<bool, StoreError> {
+    Ok(!matches!(
+        issue(path, generation_id, tool_name, arguments)?,
         Issue::Deny
-    )
+    ))
 }
 
-pub fn mcp_decision(path: &Path, payload: &Map<String, Value>) -> Value {
+pub fn mcp_decision(path: &Path, payload: &Map<String, Value>) -> Result<Value, StoreError> {
     let Some(server_name) = payload.get("mcp_server_name").and_then(Value::as_str) else {
-        return deny();
+        return Ok(deny());
     };
     if server_name != SERVER_NAME {
-        return allow();
+        return Ok(allow());
     }
     let Some(tool_name) = payload.get("tool_name").and_then(Value::as_str) else {
-        return deny();
+        return Ok(deny());
     };
     let Some(arguments) = payload.get("tool_input").and_then(parse_tool_input) else {
         if registered_tool_names().contains(tool_name) {
-            return deny();
+            return Ok(deny());
         }
-        return allow();
+        return Ok(allow());
     };
     let generation_id = payload
         .get("generation_id")
         .and_then(Value::as_str)
         .unwrap_or("");
-    if presented_grant(path, generation_id, tool_name, &arguments) {
-        allow()
+    if presented_grant(path, generation_id, tool_name, &arguments)? {
+        Ok(allow())
     } else {
-        deny()
+        Ok(deny())
     }
 }
 
-pub fn bind_decision(path: &Path, payload: &Map<String, Value>) -> Value {
+pub fn bind_decision(path: &Path, payload: &Map<String, Value>) -> Result<Value, StoreError> {
     if let Some(server_name) = payload.get("mcp_server_name").and_then(Value::as_str) {
         if server_name != SERVER_NAME {
-            return allow();
+            return Ok(allow());
         }
     }
     let Some(tool_name) = payload.get("tool_name").and_then(Value::as_str) else {
-        return allow();
+        return Ok(allow());
     };
     let bare = tool_name.strip_prefix("MCP:").unwrap_or(tool_name);
     if !registered_tool_names().contains(bare) {
-        return allow();
+        return Ok(allow());
     }
     let Some(arguments) = payload.get("tool_input").and_then(parse_tool_input) else {
-        return allow();
+        return Ok(allow());
     };
     let generation_id = payload
         .get("generation_id")
         .and_then(Value::as_str)
         .unwrap_or("");
-    match issue(path, generation_id, bare, &arguments) {
-        Issue::Grant(token) => json!({
+    match issue(path, generation_id, bare, &arguments)? {
+        Issue::Grant(token) => Ok(json!({
             "permission": "allow",
             "updated_input": { GRANT_ARGUMENT: token }
-        }),
-        Issue::Skip | Issue::Deny => allow(),
+        })),
+        Issue::Skip | Issue::Deny => Ok(allow()),
     }
 }
 
@@ -272,24 +299,30 @@ pub fn execute(command: &str, stdin: &str) -> CommandOutput {
     };
     let path = request_path();
     match command {
-        "submit" => {
-            submit_prompt(&path, &payload);
-            CommandOutput {
+        "submit" => match submit_prompt(&path, &payload) {
+            Ok(()) => CommandOutput {
                 code: 0,
                 stdout: String::new(),
                 stderr: String::new(),
-            }
-        }
-        "clear" => {
-            clear_prompt(&path, &payload);
-            CommandOutput {
+            },
+            Err(error) => failed_store(error),
+        },
+        "clear" => match clear_prompt(&path, &payload) {
+            Ok(()) => CommandOutput {
                 code: 0,
                 stdout: String::new(),
                 stderr: String::new(),
-            }
-        }
-        "bind" => printed(bind_decision(&path, &payload)),
-        "grant" => printed(mcp_decision(&path, &payload)),
+            },
+            Err(error) => failed_store(error),
+        },
+        "bind" => match bind_decision(&path, &payload) {
+            Ok(value) => printed(value),
+            Err(error) => decided(allow(), error),
+        },
+        "grant" => match mcp_decision(&path, &payload) {
+            Ok(value) => printed(value),
+            Err(error) => decided(deny(), error),
+        },
         _ => CommandOutput {
             code: 2,
             stdout: String::new(),
@@ -325,6 +358,22 @@ fn printed(value: Value) -> CommandOutput {
     }
 }
 
+fn decided(value: Value, error: StoreError) -> CommandOutput {
+    CommandOutput {
+        code: 0,
+        stdout: format!("{value}\n"),
+        stderr: format!("{error}\n"),
+    }
+}
+
+fn failed_store(error: StoreError) -> CommandOutput {
+    CommandOutput {
+        code: 1,
+        stdout: String::new(),
+        stderr: format!("{error}\n"),
+    }
+}
+
 fn allow() -> Value {
     json!({"permission": "allow"})
 }
@@ -342,27 +391,23 @@ fn issue(
     generation_id: &str,
     tool_name: &str,
     arguments: &Map<String, Value>,
-) -> Issue {
+) -> Result<Issue, StoreError> {
     if !registered_tool_names().contains(tool_name) {
-        return Issue::Skip;
+        return Ok(Issue::Skip);
     }
     let user = user_arguments(arguments);
     let strings = top_level_strings(&user);
     if strings.as_ref().is_some_and(Vec::is_empty) {
-        return Issue::Skip;
+        return Ok(Issue::Skip);
     }
     if generation_id.is_empty() || strings.is_none() {
-        return Issue::Deny;
+        return Ok(Issue::Deny);
     }
     let Some(plain) = parse_tool_input(&Value::Object(user)) else {
-        return Issue::Deny;
+        return Ok(Issue::Deny);
     };
-    let Ok(_lock) = lock(path) else {
-        return Issue::Deny;
-    };
-    let Some(mut store) = read_store(path) else {
-        return Issue::Deny;
-    };
+    let _lock = lock(path)?;
+    let mut store = read_store(path)?;
     let now = now_secs();
     let pruned = prune(&mut store, now);
     let prompt = store
@@ -372,18 +417,18 @@ fn issue(
         .map(str::to_string);
     let Some(prompt) = prompt else {
         if pruned {
-            let _ = write_store(path, &store);
+            write_store(path, &store)?;
         }
-        return Issue::Deny;
+        return Ok(Issue::Deny);
     };
     if !strings_match_prompt(&prompt, &plain) {
         if pruned {
-            let _ = write_store(path, &store);
+            write_store(path, &store)?;
         }
-        return Issue::Deny;
+        return Ok(Issue::Deny);
     }
     let Some(token) = new_token() else {
-        return Issue::Deny;
+        return Ok(Issue::Deny);
     };
     store.grants.push(json!({
         "generation_id": generation_id,
@@ -393,10 +438,8 @@ fn issue(
         "issued_at": now,
         "token": token,
     }));
-    if write_store(path, &store).is_err() {
-        return Issue::Deny;
-    }
-    Issue::Grant(token)
+    write_store(path, &store)?;
+    Ok(Issue::Grant(token))
 }
 
 fn presented_grant(
@@ -404,40 +447,36 @@ fn presented_grant(
     generation_id: &str,
     tool_name: &str,
     arguments: &Map<String, Value>,
-) -> bool {
+) -> Result<bool, StoreError> {
     if !registered_tool_names().contains(tool_name) {
-        return true;
+        return Ok(true);
     }
     let user = user_arguments(arguments);
     let strings = top_level_strings(&user);
     if strings.as_ref().is_some_and(Vec::is_empty) {
-        return true;
+        return Ok(true);
     }
     if generation_id.is_empty() || strings.is_none() {
-        return false;
+        return Ok(false);
     }
     let Some(plain) = parse_tool_input(&Value::Object(user)) else {
-        return false;
+        return Ok(false);
     };
     let Some(token) = arguments
         .get(GRANT_ARGUMENT)
         .and_then(Value::as_str)
         .filter(|token| !token.is_empty())
     else {
-        return false;
+        return Ok(false);
     };
     let wanted = canonical(&Value::Object(plain.clone()));
-    let Ok(_lock) = lock(path) else {
-        return false;
-    };
-    let Some(mut store) = read_store(path) else {
-        return false;
-    };
+    let _lock = lock(path)?;
+    let mut store = read_store(path)?;
     let now = now_secs();
     if prune(&mut store, now) {
-        let _ = write_store(path, &store);
+        write_store(path, &store)?;
     }
-    store.grants.iter().any(|grant| {
+    Ok(store.grants.iter().any(|grant| {
         grant_matches(
             &store,
             grant,
@@ -448,7 +487,7 @@ fn presented_grant(
             now,
             Some(generation_id),
         )
-    })
+    }))
 }
 
 fn parse_tool_input(value: &Value) -> Option<Map<String, Value>> {
@@ -567,28 +606,58 @@ fn grant_live(store: &Store, grant: &Value, now: f64) -> bool {
     now - issued_at < GRANT_TTL_SECONDS
 }
 
-fn read_store(path: &Path) -> Option<Store> {
+fn read_store(path: &Path) -> Result<Store, StoreError> {
     if !path.exists() {
-        return Some(Store::empty());
+        return Ok(Store::empty());
     }
-    let text = fs::read_to_string(path).ok()?;
-    let value: Value = serde_json::from_str(&text).ok()?;
-    let object = value.as_object()?;
-    let prompts = object.get("prompts")?.as_object()?.clone();
-    let grants = object.get("grants")?.as_array()?.clone();
-    Some(Store { prompts, grants })
+    let bytes = fs::read(path).map_err(|source| StoreError::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let text = std::str::from_utf8(&bytes).map_err(|error| parse_error(path, error.to_string()))?;
+    let value: Value =
+        serde_json::from_str(text).map_err(|error| parse_error(path, error.to_string()))?;
+    let Some(object) = value.as_object() else {
+        return Err(parse_error(path, "store is not an object"));
+    };
+    let Some(prompts) = object.get("prompts").and_then(Value::as_object).cloned() else {
+        return Err(parse_error(path, "store has no prompts object"));
+    };
+    let Some(grants) = object.get("grants").and_then(Value::as_array).cloned() else {
+        return Err(parse_error(path, "store has no grants array"));
+    };
+    Ok(Store { prompts, grants })
 }
 
-fn write_store(path: &Path, store: &Store) -> io::Result<()> {
+fn parse_error(path: &Path, detail: impl Into<String>) -> StoreError {
+    StoreError::Parse {
+        path: path.to_path_buf(),
+        detail: detail.into(),
+    }
+}
+
+fn write_store(path: &Path, store: &Store) -> Result<(), StoreError> {
     if let Some(parent) = path.parent() {
-        fsutil::prepare_dir(parent)?;
+        fsutil::prepare_dir(parent).map_err(|source| StoreError::Write {
+            path: path.to_path_buf(),
+            source,
+        })?;
     }
-    let bytes = serde_json::to_vec(store).map_err(io::Error::other)?;
-    fsutil::atomic_write(path, &bytes)
+    let bytes = serde_json::to_vec(store).map_err(|error| StoreError::Write {
+        path: path.to_path_buf(),
+        source: io::Error::other(error),
+    })?;
+    fsutil::atomic_write(path, &bytes).map_err(|source| StoreError::Write {
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
-fn lock(path: &Path) -> io::Result<FileLock> {
-    fsutil::lock_file(path)
+fn lock(path: &Path) -> Result<FileLock, StoreError> {
+    fsutil::lock_file(path).map_err(|source| StoreError::Lock {
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
 fn now_secs() -> f64 {
@@ -628,19 +697,15 @@ mod tests {
         reversed.insert("text".to_string(), json!("one two"));
         reversed.insert("memo".to_string(), json!("one two"));
         reversed.insert(GRANT_ARGUMENT.to_string(), json!("tok"));
-        assert!(consume_grant(&path, "count_words", &reversed));
-        assert!(!consume_grant(&path, "count_words", &reversed));
+        assert!(consume_grant(&path, "count_words", &reversed).unwrap());
+        assert!(!consume_grant(&path, "count_words", &reversed).unwrap());
     }
 
     #[test]
     fn missing_token_stale_grant_and_bad_file_are_blocked() {
         let dir = temp_dir();
         let path = dir.join("user-request");
-        assert!(!consume_grant(
-            &path,
-            "count_words",
-            &text_args("one two three", None)
-        ));
+        assert!(!consume_grant(&path, "count_words", &text_args("one two three", None)).unwrap());
         write_grant(
             &path,
             "gen-a",
@@ -648,28 +713,52 @@ mod tests {
             "tok",
             json!({"text": "one two three"}),
         );
-        assert!(!consume_grant(
-            &path,
-            "count_words",
-            &text_args("one two three", None)
-        ));
+        assert!(!consume_grant(&path, "count_words", &text_args("one two three", None)).unwrap());
         let mut store: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         store["grants"][0]["issued_at"] = json!(now_secs() - GRANT_TTL_SECONDS);
         fs::write(&path, serde_json::to_string(&store).unwrap()).unwrap();
-        assert!(!consume_grant(
-            &path,
-            "count_words",
-            &text_args("one two three", Some("tok"))
-        ));
+        assert!(
+            !consume_grant(
+                &path,
+                "count_words",
+                &text_args("one two three", Some("tok"))
+            )
+            .unwrap()
+        );
         let after: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(after["grants"].as_array().unwrap().len(), 0);
 
         fs::write(&path, [0xff, 0xfe]).unwrap();
-        assert!(!consume_grant(
+        let before = fs::read(&path).unwrap();
+        let error = consume_grant(
             &path,
             "count_words",
-            &text_args("one two three", Some("tok"))
-        ));
+            &text_args("one two three", Some("tok")),
+        )
+        .unwrap_err();
+        assert!(matches!(error, StoreError::Parse { .. }));
+        assert_eq!(fs::read(&path).unwrap(), before);
+        let recorded = record_prompt(&path, "gen-a", Some("one two three")).unwrap_err();
+        assert!(matches!(recorded, StoreError::Parse { .. }));
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn reading_a_directory_reports_the_io_error() {
+        let dir = temp_dir();
+        let path = dir.join("user-request");
+        fs::create_dir(&path).unwrap();
+        let error = consume_grant(
+            &path,
+            "count_words",
+            &text_args("one two three", Some("tok")),
+        )
+        .unwrap_err();
+        let message = error.to_string();
+        let StoreError::Read { source, .. } = &error else {
+            panic!("{message}");
+        };
+        assert!(message.contains(&source.to_string()));
     }
 
     #[test]
@@ -677,18 +766,22 @@ mod tests {
         let _env = test_env_lock();
         let dir = temp_dir();
         let path = dir.join("user-request");
-        record_prompt(&path, "gen-a", Some("one two three"));
-        record_prompt(&path, "gen-b", Some("four five six"));
-        assert!(grant_or_deny(
-            &path,
-            "gen-a",
-            "count_words",
-            &text_args("one two three", None)
-        ));
+        record_prompt(&path, "gen-a", Some("one two three")).unwrap();
+        record_prompt(&path, "gen-b", Some("four five six")).unwrap();
+        assert!(
+            grant_or_deny(
+                &path,
+                "gen-a",
+                "count_words",
+                &text_args("one two three", None)
+            )
+            .unwrap()
+        );
         let decision = mcp_decision(
             &path,
             &payload("gen-b", "count_words", "one two three", None),
-        );
+        )
+        .unwrap();
         assert_eq!(decision["permission"], "deny");
         assert!(
             !decision["agent_message"]
@@ -697,61 +790,56 @@ mod tests {
                 .contains("one two three")
         );
         let granted = with_token(&path, "one two three");
-        assert!(consume_grant(&path, "count_words", &granted));
-        assert!(!consume_grant(&path, "count_words", &granted));
+        assert!(consume_grant(&path, "count_words", &granted).unwrap());
+        assert!(!consume_grant(&path, "count_words", &granted).unwrap());
     }
 
     #[test]
     fn clearing_one_generation_leaves_the_other() {
         let dir = temp_dir();
         let path = dir.join("user-request");
-        record_prompt(&path, "gen-a", Some("one two three"));
-        record_prompt(&path, "gen-b", Some("four five six"));
-        assert!(grant_or_deny(
-            &path,
-            "gen-a",
-            "count_words",
-            &text_args("one two three", None)
-        ));
-        clear_generation(&path, "gen-b");
+        record_prompt(&path, "gen-a", Some("one two three")).unwrap();
+        record_prompt(&path, "gen-b", Some("four five six")).unwrap();
+        assert!(
+            grant_or_deny(
+                &path,
+                "gen-a",
+                "count_words",
+                &text_args("one two three", None)
+            )
+            .unwrap()
+        );
+        clear_generation(&path, "gen-b").unwrap();
         let store: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(store["prompts"], json!({"gen-a": "one two three"}));
         assert_eq!(store["grants"].as_array().unwrap().len(), 1);
-        assert!(consume_grant(
-            &path,
-            "count_words",
-            &with_token(&path, "one two three")
-        ));
+        assert!(consume_grant(&path, "count_words", &with_token(&path, "one two three")).unwrap());
     }
 
     #[test]
     fn no_grant_blocks_even_when_a_prompt_matches() {
         let dir = temp_dir();
         let path = dir.join("user-request");
-        record_prompt(&path, "gen-a", Some("one two three"));
-        assert!(!consume_grant(
-            &path,
-            "count_words",
-            &text_args("one two three", None)
-        ));
+        record_prompt(&path, "gen-a", Some("one two three")).unwrap();
+        assert!(!consume_grant(&path, "count_words", &text_args("one two three", None)).unwrap());
     }
 
     #[test]
     fn argument_id_does_not_select_a_prompt() {
         let dir = temp_dir();
         let path = dir.join("user-request");
-        record_prompt(&path, "gen-a", Some("one two three"));
+        record_prompt(&path, "gen-a", Some("one two three")).unwrap();
         let mut arguments = text_args("one two three", None);
         arguments.insert("generation_id".to_string(), json!("gen-a"));
-        assert!(!grant_or_deny(&path, "gen-b", "count_words", &arguments));
+        assert!(!grant_or_deny(&path, "gen-b", "count_words", &arguments).unwrap());
     }
 
     #[test]
     fn empty_generation_id_writes_nothing() {
         let dir = temp_dir();
         let path = dir.join("user-request");
-        submit_prompt(&path, &submit_payload("", Some("one two three")));
-        submit_prompt(&path, &map_of(&[("prompt", json!("one two three"))]));
+        submit_prompt(&path, &submit_payload("", Some("one two three"))).unwrap();
+        submit_prompt(&path, &map_of(&[("prompt", json!("one two three"))])).unwrap();
         assert!(!path.exists());
     }
 
@@ -759,12 +847,13 @@ mod tests {
     fn failed_resubmit_clears_that_id_only() {
         let dir = temp_dir();
         let path = dir.join("user-request");
-        record_prompt(&path, "gen-a", Some("one two three"));
-        record_prompt(&path, "gen-b", Some("four five six"));
+        record_prompt(&path, "gen-a", Some("one two three")).unwrap();
+        record_prompt(&path, "gen-b", Some("four five six")).unwrap();
         submit_prompt(
             &path,
             &map_of(&[("generation_id", json!("gen-a")), ("prompt", json!(4))]),
-        );
+        )
+        .unwrap();
         let store: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(store["prompts"], json!({"gen-b": "four five six"}));
     }
@@ -773,41 +862,43 @@ mod tests {
     fn one_grant_allows_one_call() {
         let dir = temp_dir();
         let path = dir.join("user-request");
-        record_prompt(&path, "gen-a", Some("one two three"));
-        assert!(grant_or_deny(
-            &path,
-            "gen-a",
-            "count_words",
-            &text_args("one two three", None)
-        ));
+        record_prompt(&path, "gen-a", Some("one two three")).unwrap();
+        assert!(
+            grant_or_deny(
+                &path,
+                "gen-a",
+                "count_words",
+                &text_args("one two three", None)
+            )
+            .unwrap()
+        );
         let granted = with_token(&path, "one two three");
-        assert!(consume_grant(&path, "count_words", &granted));
-        assert!(!consume_grant(&path, "count_words", &granted));
+        assert!(consume_grant(&path, "count_words", &granted).unwrap());
+        assert!(!consume_grant(&path, "count_words", &granted).unwrap());
     }
 
     #[test]
     fn other_generation_cannot_take_an_unused_grant() {
         let dir = temp_dir();
         let path = dir.join("user-request");
-        record_prompt(&path, "gen-a", Some("one two three"));
-        record_prompt(&path, "gen-b", Some("four five six"));
-        assert!(grant_or_deny(
-            &path,
-            "gen-a",
-            "count_words",
-            &text_args("one two three", None)
-        ));
+        record_prompt(&path, "gen-a", Some("one two three")).unwrap();
+        record_prompt(&path, "gen-b", Some("four five six")).unwrap();
+        assert!(
+            grant_or_deny(
+                &path,
+                "gen-a",
+                "count_words",
+                &text_args("one two three", None)
+            )
+            .unwrap()
+        );
         let mut crossed = payload("gen-b", "count_words", "one two three", None);
         crossed.insert(
             "tool_input".to_string(),
             Value::String(canonical(&json!({"text": "one two three"}))),
         );
-        assert_eq!(mcp_decision(&path, &crossed)["permission"], "deny");
-        assert!(!consume_grant(
-            &path,
-            "count_words",
-            &text_args("one two three", None)
-        ));
+        assert_eq!(mcp_decision(&path, &crossed).unwrap()["permission"], "deny");
+        assert!(!consume_grant(&path, "count_words", &text_args("one two three", None)).unwrap());
         let stolen = mcp_decision(
             &path,
             &payload(
@@ -816,7 +907,8 @@ mod tests {
                 "one two three",
                 Some(&token_of(&path)),
             ),
-        );
+        )
+        .unwrap();
         assert_eq!(stolen["permission"], "deny");
         assert!(
             !stolen["agent_message"]
@@ -824,42 +916,44 @@ mod tests {
                 .unwrap()
                 .contains("one two three")
         );
-        assert!(consume_grant(
-            &path,
-            "count_words",
-            &with_token(&path, "one two three")
-        ));
+        assert!(consume_grant(&path, "count_words", &with_token(&path, "one two three")).unwrap());
     }
 
     #[test]
     fn stale_or_cleared_grant_is_blocked() {
         let dir = temp_dir();
         let path = dir.join("user-request");
-        record_prompt(&path, "gen-a", Some("one two three"));
-        assert!(grant_or_deny(
-            &path,
-            "gen-a",
-            "count_words",
-            &text_args("one two three", None)
-        ));
+        record_prompt(&path, "gen-a", Some("one two three")).unwrap();
+        assert!(
+            grant_or_deny(
+                &path,
+                "gen-a",
+                "count_words",
+                &text_args("one two three", None)
+            )
+            .unwrap()
+        );
         let granted = with_token(&path, "one two three");
         let mut store: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         store["grants"][0]["issued_at"] = json!(now_secs() - GRANT_TTL_SECONDS);
         fs::write(&path, serde_json::to_string(&store).unwrap()).unwrap();
-        assert!(!consume_grant(&path, "count_words", &granted));
+        assert!(!consume_grant(&path, "count_words", &granted).unwrap());
         let after: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(after["grants"].as_array().unwrap().len(), 0);
 
-        record_prompt(&path, "gen-a", Some("one two three"));
-        assert!(grant_or_deny(
-            &path,
-            "gen-a",
-            "count_words",
-            &text_args("one two three", None)
-        ));
+        record_prompt(&path, "gen-a", Some("one two three")).unwrap();
+        assert!(
+            grant_or_deny(
+                &path,
+                "gen-a",
+                "count_words",
+                &text_args("one two three", None)
+            )
+            .unwrap()
+        );
         let granted = with_token(&path, "one two three");
-        clear_generation(&path, "gen-a");
-        assert!(!consume_grant(&path, "count_words", &granted));
+        clear_generation(&path, "gen-a").unwrap();
+        assert!(!consume_grant(&path, "count_words", &granted).unwrap());
     }
 
     #[test]
@@ -872,7 +966,8 @@ mod tests {
                 ("tool_name", json!("count_words")),
                 ("tool_input", json!({})),
             ]),
-        );
+        )
+        .unwrap();
         let other = mcp_decision(
             &path,
             &map_of(&[
@@ -880,7 +975,8 @@ mod tests {
                 ("tool_name", json!("count_words")),
                 ("tool_input", json!({"text": "four"})),
             ]),
-        );
+        )
+        .unwrap();
         assert_eq!(missing["permission"], "deny");
         assert_eq!(other, json!({"permission": "allow"}));
     }
@@ -890,16 +986,16 @@ mod tests {
         let dir = temp_dir();
         let path = dir.join("user-request");
         let prompt = "one two";
-        record_prompt(&path, "gen-a", Some(prompt));
+        record_prompt(&path, "gen-a", Some(prompt)).unwrap();
         let mut issued = Map::new();
         issued.insert("memo".to_string(), json!(prompt));
         issued.insert("text".to_string(), json!(prompt));
-        assert!(grant_or_deny(&path, "gen-a", "count_words", &issued));
+        assert!(grant_or_deny(&path, "gen-a", "count_words", &issued).unwrap());
         let mut reversed = Map::new();
         reversed.insert("text".to_string(), json!(prompt));
         reversed.insert("memo".to_string(), json!(prompt));
         reversed.insert(GRANT_ARGUMENT.to_string(), Value::String(token_of(&path)));
-        assert!(consume_grant(&path, "count_words", &reversed));
+        assert!(consume_grant(&path, "count_words", &reversed).unwrap());
         assert_eq!(
             canonical(&json!({"memo": prompt, "text": prompt})),
             canonical(&json!({"text": prompt, "memo": prompt}))
@@ -910,14 +1006,9 @@ mod tests {
     fn unknown_tool_and_no_string_args_get_no_grant() {
         let dir = temp_dir();
         let path = dir.join("user-request");
-        record_prompt(&path, "gen-a", Some("one two three"));
-        assert!(grant_or_deny(
-            &path,
-            "gen-a",
-            "phone_home",
-            &text_args("nope", None)
-        ));
-        assert!(grant_or_deny(&path, "gen-a", "count_words", &Map::new()));
+        record_prompt(&path, "gen-a", Some("one two three")).unwrap();
+        assert!(grant_or_deny(&path, "gen-a", "phone_home", &text_args("nope", None)).unwrap());
+        assert!(grant_or_deny(&path, "gen-a", "count_words", &Map::new()).unwrap());
         let store: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(store["grants"].as_array().unwrap().len(), 0);
     }
@@ -931,29 +1022,19 @@ mod tests {
         );
         let dir = temp_dir();
         let path = dir.join("user-request");
-        record_prompt(&path, "gen-a", Some("one two three"));
+        record_prompt(&path, "gen-a", Some("one two three")).unwrap();
         for name in &names {
-            assert!(!grant_or_deny(
-                &path,
-                "gen-a",
-                name,
-                &text_args("other", None)
-            ));
+            assert!(!grant_or_deny(&path, "gen-a", name, &text_args("other", None)).unwrap());
         }
-        assert!(grant_or_deny(
-            &path,
-            "gen-a",
-            "phone_home",
-            &text_args("other", None)
-        ));
+        assert!(grant_or_deny(&path, "gen-a", "phone_home", &text_args("other", None)).unwrap());
     }
 
     #[test]
     fn bind_token_belongs_to_one_generation() {
         let dir = temp_dir();
         let path = dir.join("user-request");
-        record_prompt(&path, "gen-a", Some("one two three"));
-        record_prompt(&path, "gen-b", Some("four five six"));
+        record_prompt(&path, "gen-a", Some("one two three")).unwrap();
+        record_prompt(&path, "gen-b", Some("four five six")).unwrap();
         let decision = bind_decision(
             &path,
             &map_of(&[
@@ -961,7 +1042,8 @@ mod tests {
                 ("generation_id", json!("gen-a")),
                 ("tool_input", json!({"text": "one two three"})),
             ]),
-        );
+        )
+        .unwrap();
         assert_eq!(decision["permission"], "allow");
         let token = decision["updated_input"][GRANT_ARGUMENT]
             .as_str()
@@ -971,23 +1053,24 @@ mod tests {
         let allowed = mcp_decision(
             &path,
             &payload("gen-a", "count_words", "one two three", Some(&token)),
-        );
+        )
+        .unwrap();
         assert_eq!(allowed, json!({"permission": "allow"}));
         let missing = mcp_decision(
             &path,
             &payload("gen-a", "count_words", "one two three", None),
-        );
+        )
+        .unwrap();
         assert_eq!(missing["permission"], "deny");
-        assert!(!consume_grant(
-            &path,
-            "count_words",
-            &text_args("one two three", None)
-        ));
-        assert!(consume_grant(
-            &path,
-            "count_words",
-            &text_args("one two three", Some(&token))
-        ));
+        assert!(!consume_grant(&path, "count_words", &text_args("one two three", None)).unwrap());
+        assert!(
+            consume_grant(
+                &path,
+                "count_words",
+                &text_args("one two three", Some(&token))
+            )
+            .unwrap()
+        );
     }
 
     #[test]
@@ -996,6 +1079,53 @@ mod tests {
         let previous = std::env::var("GATEWAY_USER_REQUEST_FILE").ok();
         unsafe { std::env::set_var("GATEWAY_USER_REQUEST_FILE", "/tmp/gateway-request-path") };
         assert_eq!(request_path(), PathBuf::from("/tmp/gateway-request-path"));
+        match previous {
+            Some(value) => unsafe { std::env::set_var("GATEWAY_USER_REQUEST_FILE", value) },
+            None => unsafe { std::env::remove_var("GATEWAY_USER_REQUEST_FILE") },
+        }
+    }
+
+    #[test]
+    fn store_failure_is_reported_and_the_call_stays_denied() {
+        let _env = test_env_lock();
+        let dir = temp_dir();
+        let path = dir.join("user-request");
+        fs::write(&path, [0xff, 0xfe]).unwrap();
+        let previous = std::env::var("GATEWAY_USER_REQUEST_FILE").ok();
+        unsafe {
+            std::env::set_var("GATEWAY_USER_REQUEST_FILE", &path);
+        }
+        let submit = execute(
+            "submit",
+            r#"{"generation_id":"gen-a","prompt":"one two three"}"#,
+        );
+        assert_eq!(submit.code, 1);
+        assert!(submit.stdout.is_empty());
+        assert!(submit.stderr.contains("is not a valid grant store"));
+        assert_eq!(fs::read(&path).unwrap(), vec![0xff, 0xfe]);
+
+        let grant = execute(
+            "grant",
+            r#"{"mcp_server_name":"gateway","tool_name":"count_words","generation_id":"gen-a","tool_input":{"text":"one two three","_gateway_grant":"tok"}}"#,
+        );
+        assert_eq!(grant.code, 0);
+        let decision: Value = serde_json::from_str(grant.stdout.trim()).unwrap();
+        assert_eq!(decision["permission"], "deny");
+        assert_eq!(decision["agent_message"], DENY_MESSAGE);
+        assert!(grant.stderr.contains("is not a valid grant store"));
+
+        let bind = execute(
+            "bind",
+            r#"{"tool_name":"count_words","generation_id":"gen-a","tool_input":{"text":"one two three"}}"#,
+        );
+        assert_eq!(bind.code, 0);
+        assert_eq!(
+            serde_json::from_str::<Value>(bind.stdout.trim()).unwrap(),
+            json!({"permission": "allow"})
+        );
+        assert!(bind.stderr.contains("is not a valid grant store"));
+        assert_eq!(fs::read(&path).unwrap(), vec![0xff, 0xfe]);
+
         match previous {
             Some(value) => unsafe { std::env::set_var("GATEWAY_USER_REQUEST_FILE", value) },
             None => unsafe { std::env::remove_var("GATEWAY_USER_REQUEST_FILE") },
@@ -1095,9 +1225,12 @@ mod tests {
     }
 
     fn temp_dir() -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
-            "gateway-grants-{}-{}",
+            "gateway-grants-{}-{}-{}",
             std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or(Duration::ZERO)

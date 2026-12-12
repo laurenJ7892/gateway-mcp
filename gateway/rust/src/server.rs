@@ -251,14 +251,29 @@ impl Gateway {
             .to_data());
         }
         let raw = env::var("GATEWAY_USER_REQUEST_FILE").unwrap_or_default();
-        if raw.is_empty() || !grants::consume_grant(Path::new(&raw), name, map) {
+        if raw.is_empty() {
             return Err(GatewayError::NotInUserRequest {
                 name: name.to_string(),
             }
             .to_data());
         }
-        map.remove(GRANT_ARGUMENT);
-        Ok(())
+        match grants::consume_grant(Path::new(&raw), name, map) {
+            Ok(true) => {
+                map.remove(GRANT_ARGUMENT);
+                Ok(())
+            }
+            Ok(false) => Err(GatewayError::NotInUserRequest {
+                name: name.to_string(),
+            }
+            .to_data()),
+            Err(error) => {
+                tracing::warn!(target: "gateway.grants", "{error}");
+                Err(GatewayError::NotInUserRequest {
+                    name: name.to_string(),
+                }
+                .to_data())
+            }
+        }
     }
 
     fn acquire(&self, limit: u32) -> Result<Slot, rmcp::ErrorData> {
@@ -345,7 +360,9 @@ fn drop_presented(name: &str, arguments: Option<&Map<String, Value>>) {
     let Some(arguments) = arguments else {
         return;
     };
-    grants::drop_grant(Path::new(&raw), name, arguments);
+    if let Err(error) = grants::drop_grant(Path::new(&raw), name, arguments) {
+        tracing::warn!(target: "gateway.grants", "{error}");
+    }
 }
 
 fn log_elapsed(subject: &str, started: Instant, ok: bool) {
@@ -1043,9 +1060,12 @@ mod tests {
     }
 
     fn temp_dir() -> PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
-            "gateway-server-{}-{}",
+            "gateway-server-{}-{}-{}",
             std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()

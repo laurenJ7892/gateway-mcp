@@ -53,7 +53,9 @@ pub fn load_pins(path: &Path) -> Result<Map<String, Value>, GatewayError> {
     if !path.exists() {
         return Ok(Map::new());
     }
-    let text = fs::read_to_string(path).map_err(|_| invalid_json(path))?;
+    let text = fs::read_to_string(path).map_err(|error| GatewayError::PinsFile {
+        message: error.to_string(),
+    })?;
     let value: Value = serde_json::from_str(&text).map_err(|_| invalid_json(path))?;
     match value {
         Value::Object(map) => Ok(map),
@@ -156,8 +158,11 @@ fn pinned_hash(pins: &Map<String, Value>, name: &str) -> Option<String> {
 }
 
 fn write_pins(path: &Path, pins: &Map<String, Value>) -> Result<(), GatewayError> {
-    let text = serde_json::to_string_pretty(&Value::Object(pins.clone()))
-        .map_err(|_| invalid_json(path))?;
+    let text = serde_json::to_string_pretty(&Value::Object(pins.clone())).map_err(|error| {
+        GatewayError::PinsFile {
+            message: error.to_string(),
+        }
+    })?;
     let mut bytes = text.into_bytes();
     bytes.push(b'\n');
     atomic_write(path, &bytes).map_err(|error| GatewayError::PinsFile {
@@ -285,6 +290,9 @@ mod tests {
                 .to_string()
                 .contains("not valid JSON")
         );
+        let directory = load_pins(&dir).unwrap_err().to_string();
+        assert!(!directory.contains("not valid JSON"));
+        assert!(directory.contains("directory"));
     }
 
     #[test]
@@ -376,9 +384,12 @@ mod tests {
     }
 
     fn tempfile() -> PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
-            "gateway-pins-{}-{}",
+            "gateway-pins-{}-{}-{}",
             std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
