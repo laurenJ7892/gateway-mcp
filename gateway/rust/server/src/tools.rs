@@ -1,6 +1,6 @@
+pub use gateway_core::tools::{ToolBody, ToolDef, ToolHints, writes};
+
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
 
 use serde_json::{Map, Value, json};
 
@@ -15,52 +15,6 @@ pub const MOST_COMMON_COUNT_DESCRIPTION: &str =
     "How many times the most common word appeared in the text.";
 
 const PUNCTUATION: &str = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ToolHints {
-    pub title: Option<String>,
-    pub read_only_hint: Option<bool>,
-    pub destructive_hint: Option<bool>,
-    pub idempotent_hint: Option<bool>,
-    pub open_world_hint: Option<bool>,
-}
-
-impl ToolHints {
-    pub fn read_only() -> Self {
-        Self {
-            title: None,
-            read_only_hint: Some(true),
-            destructive_hint: Some(false),
-            idempotent_hint: None,
-            open_world_hint: Some(false),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ToolBody {
-    CountWords,
-    MostCommonWord,
-    Succeed,
-}
-
-#[derive(Clone, Debug)]
-pub struct ToolDef {
-    pub name: String,
-    pub description: String,
-    pub input_schema: Value,
-    pub output_schema: Value,
-    pub hints: Option<ToolHints>,
-    pub body: ToolBody,
-    pub ran: Option<Arc<AtomicUsize>>,
-}
-
-pub fn writes(hints: Option<&ToolHints>) -> bool {
-    match hints {
-        None => true,
-        Some(hints) => hints.read_only_hint != Some(true),
-    }
-}
 
 pub fn split_words(text: &str) -> Vec<String> {
     text.split_whitespace().map(str::to_string).collect()
@@ -240,19 +194,6 @@ fn text_input(title: &str) -> Value {
         },
         "required": ["text"],
         "title": title
-    })
-}
-
-pub fn hint_value(hints: Option<&ToolHints>) -> Value {
-    let Some(hints) = hints else {
-        return Value::Null;
-    };
-    json!({
-        "destructive_hint": hints.destructive_hint,
-        "idempotent_hint": hints.idempotent_hint,
-        "open_world_hint": hints.open_world_hint,
-        "read_only_hint": hints.read_only_hint,
-        "title": hints.title,
     })
 }
 

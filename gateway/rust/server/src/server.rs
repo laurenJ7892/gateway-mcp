@@ -473,8 +473,8 @@ mod tests {
     use super::*;
     use crate::errors::GatewayError;
     use crate::grants::{GRANT_ARGUMENT, test_env_lock};
-    use crate::pins::approve_tool;
     use crate::tools::{ToolBody, ToolDef, WORD_COUNT_TOOL_DESCRIPTION, count_words_tool};
+    use gateway_core::pins::approve_tool;
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1008,7 +1008,7 @@ mod tests {
 
     #[test]
     fn laws_yaml_records_both_rules() {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../laws.yaml");
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../laws.yaml");
         let text = std::fs::read_to_string(path).unwrap();
         assert!(text.contains("read-only-mode"));
         assert!(text.contains(&GatewayError::ReadOnly.code().to_string()));

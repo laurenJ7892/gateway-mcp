@@ -230,16 +230,26 @@ dependencies = [
 ]
 
 [[package]]
-name = "gateway"
+name = "gateway-core"
 version = "0.1.0"
 dependencies = [
- "base64",
- "getrandom",
  "libc",
  "rmcp",
  "serde",
  "serde_json",
  "sha2",
+ "thiserror",
+]
+
+[[package]]
+name = "gateway-server"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "gateway-core",
+ "getrandom",
+ "rmcp",
+ "serde_json",
  "thiserror",
  "tokio",
  "tracing",

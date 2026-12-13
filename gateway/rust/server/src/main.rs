@@ -2,10 +2,10 @@ use std::env;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use gateway::Gateway;
-use gateway::grants;
-use gateway::pins::{self, default_pins_path};
-use gateway::tools::builtin_tools;
+use gateway_server::Gateway;
+use gateway_server::grants;
+use gateway_server::pins::{self, default_pins_path};
+use gateway_server::tools::builtin_tools;
 use rmcp::ServiceExt;
 use rmcp::transport::stdio;
 

@@ -6,55 +6,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use gateway_core::fsutil::{self, FileLock};
+use gateway_core::grants::Store;
+use gateway_core::jsonutil::canonical;
 use serde_json::{Map, Value, json};
 
-use crate::fsutil::{self, FileLock};
-use crate::jsonutil::canonical;
+pub use gateway_core::grants::{DENY_MESSAGE, GRANT_ARGUMENT, GRANT_TTL_SECONDS, StoreError};
 
-pub const GRANT_TTL_SECONDS: f64 = 60.0;
-pub const GRANT_ARGUMENT: &str = "_gateway_grant";
-pub const DENY_MESSAGE: &str =
-    "The tool call is blocked because an argument does not match the user request.";
 const SERVER_NAME: &str = "gateway";
-
-#[derive(Debug, thiserror::Error)]
-pub enum StoreError {
-    #[error("could not lock {path}: {source}")]
-    Lock {
-        path: PathBuf,
-        #[source]
-        source: io::Error,
-    },
-    #[error("could not read {path}: {source}")]
-    Read {
-        path: PathBuf,
-        #[source]
-        source: io::Error,
-    },
-    #[error("{path} is not a valid grant store: {detail}")]
-    Parse { path: PathBuf, detail: String },
-    #[error("could not write {path}: {source}")]
-    Write {
-        path: PathBuf,
-        #[source]
-        source: io::Error,
-    },
-}
-
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-struct Store {
-    prompts: Map<String, Value>,
-    grants: Vec<Value>,
-}
-
-impl Store {
-    fn empty() -> Self {
-        Self {
-            prompts: Map::new(),
-            grants: Vec::new(),
-        }
-    }
-}
 
 pub fn top_level_strings(arguments: &Map<String, Value>) -> Option<Vec<String>> {
     if let Some(text) = arguments.get("text") {
@@ -676,7 +635,7 @@ pub(crate) fn test_env_lock() -> std::sync::MutexGuard<'static, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::jsonutil::canonical;
+    use gateway_core::jsonutil::canonical;
     use serde_json::json;
     use std::collections::BTreeSet;
     use std::path::PathBuf;

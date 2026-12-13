@@ -1,0 +1,23 @@
+[package]
+name = "gateway-server"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "gateway"
+path = "src/main.rs"
+
+[[bin]]
+name = "evals"
+path = "src/bin/evals.rs"
+
+[dependencies]
+base64 = "0.23.1"
+gateway-core = { path = "../core" }
+getrandom = "0.4.4"
+rmcp = { version = "3.13.0", features = ["server", "transport-io"] }
+serde_json = "1.0.157"
+thiserror = "2"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "io-std", "sync", "time", "process", "io-util"] }
+tracing = "0.1.44"
+tracing-subscriber = "0.3.23"
