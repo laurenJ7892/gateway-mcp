@@ -71,7 +71,7 @@ Add Pydantic AI in this order after that first script works:
 4. `RunContext` `deps` for the MCP client.
 5. Store `result.conversation` when the answer can arrive later.
 
-Revalidate the script when the first of those five is required. A read-only block, a pin mismatch, or the approval error is useless if the model spends `retries` on it. A client approval is useless if `ApprovalGate` still refuses the call.
+Revalidate the script when the first of those five is required. Spending `retries` on a read-only block, a pin mismatch, or the approval error does not fix the call. A client approval does not run `most_common_word` while `ApprovalGate` refuses it.
 
 ## Consequences
 

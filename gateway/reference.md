@@ -4,7 +4,7 @@ The server registers two tools, `count_words` and `most_common_word`. `count_wor
 
 Start commands are in [Run the word counter](README.md).
 
-`rust/server/src/server.rs` runs timing, then drops a blocked grant, then `PinGate`, `ReadOnlyMode`, `MaxConcurrentCalls(4)`, `ApprovalGate`, and `RequestGrounding`. That order is outermost first. `count_words` has no approval step. `most_common_word` needs human approval. `count_words`, `most_common_word`, `WordCount`, `MostCommonWord`, `MAX_TEXT_LENGTH`, and the `text` description are in `rust/server/src/tools.rs`. Start the live server with `.cursor/run-gateway-mcp.sh`. That script sets `GATEWAY_USER_REQUEST_FILE`.
+`rust/server/src/server.rs` runs timing, then drops a blocked grant, then `PinGate`, `ReadOnlyMode`, `MaxConcurrentCalls(4)`, `ApprovalGate`, and `RequestGrounding`. The first item in that list runs first. `count_words` has no approval step. `most_common_word` needs human approval. `count_words`, `most_common_word`, `WordCount`, `MostCommonWord`, `MAX_TEXT_LENGTH`, and the `text` description are in `rust/server/src/tools.rs`. Start the live server with `.cursor/run-gateway-mcp.sh`. That script sets `GATEWAY_USER_REQUEST_FILE`.
 
 ## Tool
 
@@ -55,7 +55,7 @@ The server returns a JSON-RPC error when 4 `tools/call` requests are already run
 
 `RequestGrounding` returns a JSON-RPC error when a stripped top-level string argument does not equal the stripped user request for that generation. The code is `-32007`. The message is `{name} is blocked: an argument is not in the user request.` `GatewayError::NotInUserRequest` in `rust/core/src/errors.rs` builds that message.
 
-Codes `-32004`, `-32006`, and `-32007` stay reserved. `-32006` is the read-only block. `-32007` is the request-grounding block. The server does not return `-32004`.
+Do not reuse `-32004`, `-32006`, or `-32007` for a new error. The server does not return `-32004`.
 
 ## Middleware
 
@@ -63,7 +63,7 @@ Codes `-32004`, `-32006`, and `-32007` stay reserved. `-32006` is the read-only 
 
 `DropBlockedGrant` follows `TimingLog`. When a later check blocks the tool, it removes the grant whose token is on that call.
 
-`PinGate` checks each `tools/call` against `pins.json`. The pin is a hash of the tool name, the description, the input schema, the output schema, and the annotations. Changing `read_only_hint` changes the hash. Removing the annotations changes the hash. The call runs when that hash matches. A different hash returns `tool_definition_changed` with code `-32001`. A tool with no pin returns `tool_not_pinned` with code `-32002`. A pins file that is not valid JSON, or that is not an object, returns code `-32003`. A pins file that cannot be read returns the same code, and the message is the OS error. Code `-32004` is reserved. The server does not return it. A name the server does not register proceeds to the next handler.
+`PinGate` checks each `tools/call` against `pins.json`. The pin is a hash of the tool name, the description, the input schema, the output schema, and the annotations. Changing `read_only_hint` changes the hash. Removing the annotations changes the hash. The call runs when that hash matches. A different hash returns `tool_definition_changed` with code `-32001`. A tool with no pin returns `tool_not_pinned` with code `-32002`. A pins file that is not valid JSON, or that is not an object, returns code `-32003`. A pins file that cannot be read returns the same code, and the message is the OS error. The server does not return `-32004`. A name the server does not register proceeds to the next handler.
 
 `ReadOnlyMode` follows `PinGate`. It reads `read_only_hint` before the tool runs. `count_words` and `most_common_word` set `read_only_hint` to true, `destructive_hint` to false, and `open_world_hint` to false. `idempotent_hint` stays unset. Those two calls continue to the next handler. `ReadOnlyMode` returns a JSON-RPC error when the tool has no annotation. The code is `-32006`. The message is `{name} is blocked in read-only mode.` It returns the same error when `read_only_hint` is not true. The tool does not run. An unknown name proceeds to the next handler. `ReadOnlyMode` does not check `tools/list`. `laws.yaml` records this rule. The server does not read that file.
 
