@@ -18,10 +18,11 @@ pub enum GatewayError {
     NotInUserRequest { name: String },
 }
 
-/// JSON-RPC codes that stay assigned.
-/// `-32004` has no message. `-32006` is the read-only block. `-32007` is the request-grounding block.
+/// The server does not return this code. Do not assign it to a new error.
 pub const CODE_PIN_GATE: i32 = -32004;
+/// `{name} is blocked in read-only mode.`
 pub const CODE_READ_ONLY: i32 = -32006;
+/// `{name} is blocked: an argument is not in the user request.`
 pub const CODE_REQUEST_GROUNDING: i32 = -32007;
 
 impl GatewayError {
