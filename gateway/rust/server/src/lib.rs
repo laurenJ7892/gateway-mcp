@@ -8,5 +8,4 @@ pub mod server;
 pub mod tools;
 
 pub use gateway_core::errors;
-pub use pins::default_pins_path;
 pub use server::Gateway;

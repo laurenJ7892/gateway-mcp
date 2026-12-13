@@ -12,7 +12,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gateway_core::errors::GatewayError;
 use gateway_core::pins::{self as pin_file, SERVER_VERSION};
-use gateway_server::pins::default_pins_path;
 use gateway_server::server::{self, Gates, Gateway};
 use gateway_server::tools::{
     ArgError, COUNT_DESCRIPTION, MAX_TEXT_LENGTH, MOST_COMMON_COUNT_DESCRIPTION,
@@ -436,7 +435,7 @@ fn pin_gateway(path: PathBuf) -> Gateway {
 }
 
 fn tool_description_lines() -> Vec<String> {
-    let gateway = Gateway::new(default_pins_path());
+    let gateway = Gateway::new(PathBuf::from("unused"));
     let tools = gateway.list();
     let count_words = tools.iter().find(|tool| tool.name == "count_words");
     let most_common = tools.iter().find(|tool| tool.name == "most_common_word");

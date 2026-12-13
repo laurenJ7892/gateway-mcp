@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::env;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -54,6 +53,7 @@ impl Gates {
 
 pub struct Gateway {
     pins: PathBuf,
+    pub request_file: Option<PathBuf>,
     tools: Arc<Mutex<Vec<ToolDef>>>,
     active: Arc<Mutex<u32>>,
     pub gates: Gates,
@@ -77,6 +77,7 @@ impl Gateway {
         approval_open.insert("count_words".to_string());
         Self {
             pins,
+            request_file: None,
             tools: Arc::new(Mutex::new(tools)),
             active: Arc::new(Mutex::new(0)),
             gates: Gates::live(),
@@ -120,7 +121,7 @@ impl Gateway {
         let original = arguments.clone();
         let result = self.dispatch(name, &mut arguments).await;
         if result.is_err() {
-            drop_presented(name, original.as_ref());
+            drop_presented(self.request_file.as_deref(), name, original.as_ref());
             log_elapsed(subject, started, false);
         } else {
             log_elapsed(subject, started, true);
@@ -250,14 +251,13 @@ impl Gateway {
             }
             .to_data());
         }
-        let raw = env::var("GATEWAY_USER_REQUEST_FILE").unwrap_or_default();
-        if raw.is_empty() {
+        let Some(path) = self.request_file.as_deref() else {
             return Err(GatewayError::NotInUserRequest {
                 name: name.to_string(),
             }
             .to_data());
-        }
-        match grants::consume_grant(Path::new(&raw), name, map) {
+        };
+        match grants::consume_grant(path, name, map) {
             Ok(true) => {
                 map.remove(GRANT_ARGUMENT);
                 Ok(())
@@ -347,20 +347,17 @@ fn strip_grant(arguments: &mut Option<Map<String, Value>>) {
     }
 }
 
-fn drop_presented(name: &str, arguments: Option<&Map<String, Value>>) {
+fn drop_presented(request_file: Option<&Path>, name: &str, arguments: Option<&Map<String, Value>>) {
     if name.is_empty() {
         return;
     }
-    let Ok(raw) = env::var("GATEWAY_USER_REQUEST_FILE") else {
+    let Some(path) = request_file else {
         return;
     };
-    if raw.is_empty() {
-        return;
-    }
     let Some(arguments) = arguments else {
         return;
     };
-    if let Err(error) = grants::drop_grant(Path::new(&raw), name, arguments) {
+    if let Err(error) = grants::drop_grant(path, name, arguments) {
         tracing::warn!(target: "gateway.grants", "{error}");
     }
 }
@@ -472,7 +469,7 @@ impl ServerHandler for Gateway {
 mod tests {
     use super::*;
     use crate::errors::GatewayError;
-    use crate::grants::{GRANT_ARGUMENT, test_env_lock};
+    use crate::grants::GRANT_ARGUMENT;
     use crate::tools::{ToolBody, ToolDef, WORD_COUNT_TOOL_DESCRIPTION, count_words_tool};
     use gateway_core::pins::approve_tool;
     use serde_json::json;
@@ -508,7 +505,7 @@ mod tests {
 
     #[tokio::test]
     async fn count_words_returns_pretty_json_and_blocks_a_long_string() {
-        let mut gateway = Gateway::new(crate::pins::default_pins_path());
+        let mut gateway = Gateway::new(crate::pins::repo_pins_path());
         gateway.user_request = Some("one two three".to_string());
         let result = gateway
             .invoke("count_words", args("one two three"))
@@ -536,7 +533,7 @@ mod tests {
 
     #[tokio::test]
     async fn listed_tools_match_the_reference() {
-        let gateway = Gateway::new(crate::pins::default_pins_path());
+        let gateway = Gateway::new(PathBuf::from("unused"));
         let tools = gateway.list();
         assert_eq!(
             tools
@@ -568,13 +565,12 @@ mod tests {
 
     #[tokio::test]
     async fn approval_blocks_most_common_word_and_drops_the_grant() {
-        let _env = test_env_lock();
         let dir = temp_dir();
         let path = dir.join("user-request");
         let text = "one\ttwo\none";
         write_grant(&path, &text, "most_common_word", "tok");
-        set_request_file(&path);
-        let gateway = Gateway::new(crate::pins::default_pins_path());
+        let mut gateway = Gateway::new(crate::pins::repo_pins_path());
+        gateway.request_file = Some(path.clone());
         let error = gateway
             .invoke("most_common_word", Some(text_map(&text, Some("tok"))))
             .await
@@ -586,7 +582,6 @@ mod tests {
         assert_eq!(error.message, expected.message());
         let store: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(store["grants"].as_array().unwrap().len(), 0);
-        clear_request_file();
     }
 
     #[tokio::test]
@@ -667,7 +662,7 @@ mod tests {
 
     #[tokio::test]
     async fn unset_server_and_invalid_pins_use_their_codes() {
-        let mut gateway = Gateway::new(crate::pins::default_pins_path());
+        let mut gateway = Gateway::new(PathBuf::from("unused"));
         gateway.bound = false;
         gateway.gates = Gates {
             pin: true,
@@ -900,12 +895,11 @@ mod tests {
 
     #[tokio::test]
     async fn host_file_allows_a_matching_grant() {
-        let _env = test_env_lock();
         let dir = temp_dir();
         let path = dir.join("user-request");
         write_grant(&path, "one two three", "count_words", "tok");
-        set_request_file(&path);
         let mut gateway = Gateway::with_tools(PathBuf::from("unused"), builtin_tools());
+        gateway.request_file = Some(path.clone());
         gateway.gates = Gates {
             grounding: true,
             ..Gates::none()
@@ -915,7 +909,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(result.structured_content, Some(json!({"count": 3})));
-        set_request_file(&dir.join("missing"));
+        gateway.request_file = Some(dir.join("missing"));
         let missing = gateway
             .invoke("count_words", args("one two three"))
             .await
@@ -923,7 +917,7 @@ mod tests {
         assert_eq!(missing.code.0, GatewayError::RequestGrounding.code());
         let bad = dir.join("bad");
         std::fs::write(&bad, [0xff, 0xfe]).unwrap();
-        set_request_file(&bad);
+        gateway.request_file = Some(bad);
         assert_eq!(
             gateway
                 .invoke("count_words", args("one two three"))
@@ -933,7 +927,6 @@ mod tests {
                 .0,
             GatewayError::RequestGrounding.code()
         );
-        clear_request_file();
     }
 
     #[tokio::test]
@@ -1049,14 +1042,6 @@ mod tests {
             }]
         });
         std::fs::write(path, serde_json::to_string(&store).unwrap()).unwrap();
-    }
-
-    fn set_request_file(path: &Path) {
-        unsafe { env::set_var("GATEWAY_USER_REQUEST_FILE", path) }
-    }
-
-    fn clear_request_file() {
-        unsafe { env::remove_var("GATEWAY_USER_REQUEST_FILE") }
     }
 
     fn temp_dir() -> PathBuf {

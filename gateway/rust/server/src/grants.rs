@@ -103,13 +103,6 @@ pub fn registered_tool_names() -> BTreeSet<String> {
         .collect()
 }
 
-pub fn request_path() -> PathBuf {
-    match std::env::var("GATEWAY_USER_REQUEST_FILE") {
-        Ok(raw) if !raw.is_empty() => PathBuf::from(raw),
-        _ => default_request_path(),
-    }
-}
-
 pub fn default_request_path() -> PathBuf {
     let mut path = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".to_string()));
     path.push(".cursor");
@@ -238,7 +231,7 @@ pub struct CommandOutput {
     pub stderr: String,
 }
 
-pub fn execute(command: &str, stdin: &str) -> CommandOutput {
+pub fn execute(command: &str, stdin: &str, path: &Path) -> CommandOutput {
     let payload = match serde_json::from_str::<Value>(stdin) {
         Ok(Value::Object(payload)) => payload,
         Ok(_) => {
@@ -256,7 +249,6 @@ pub fn execute(command: &str, stdin: &str) -> CommandOutput {
             };
         }
     };
-    let path = request_path();
     match command {
         "submit" => match submit_prompt(&path, &payload) {
             Ok(()) => CommandOutput {
@@ -290,10 +282,10 @@ pub fn execute(command: &str, stdin: &str) -> CommandOutput {
     }
 }
 
-pub fn run_command(command: &str) -> i32 {
+pub fn run_command(command: &str, path: &Path) -> i32 {
     let mut stdin = String::new();
     let _ = io::stdin().read_to_string(&mut stdin);
-    let output = execute(command, &stdin);
+    let output = execute(command, &stdin, path);
     if !output.stdout.is_empty() {
         print!("{}", output.stdout);
     }
@@ -638,7 +630,6 @@ mod tests {
     use gateway_core::jsonutil::canonical;
     use serde_json::json;
     use std::collections::BTreeSet;
-    use std::path::PathBuf;
     use std::time::Duration;
 
     #[test]
@@ -1033,30 +1024,14 @@ mod tests {
     }
 
     #[test]
-    fn request_path_uses_the_env_var() {
-        let _env = test_env_lock();
-        let previous = std::env::var("GATEWAY_USER_REQUEST_FILE").ok();
-        unsafe { std::env::set_var("GATEWAY_USER_REQUEST_FILE", "/tmp/gateway-request-path") };
-        assert_eq!(request_path(), PathBuf::from("/tmp/gateway-request-path"));
-        match previous {
-            Some(value) => unsafe { std::env::set_var("GATEWAY_USER_REQUEST_FILE", value) },
-            None => unsafe { std::env::remove_var("GATEWAY_USER_REQUEST_FILE") },
-        }
-    }
-
-    #[test]
     fn store_failure_is_reported_and_the_call_stays_denied() {
-        let _env = test_env_lock();
         let dir = temp_dir();
         let path = dir.join("user-request");
         fs::write(&path, [0xff, 0xfe]).unwrap();
-        let previous = std::env::var("GATEWAY_USER_REQUEST_FILE").ok();
-        unsafe {
-            std::env::set_var("GATEWAY_USER_REQUEST_FILE", &path);
-        }
         let submit = execute(
             "submit",
             r#"{"generation_id":"gen-a","prompt":"one two three"}"#,
+            &path,
         );
         assert_eq!(submit.code, 1);
         assert!(submit.stdout.is_empty());
@@ -1066,6 +1041,7 @@ mod tests {
         let grant = execute(
             "grant",
             r#"{"mcp_server_name":"gateway","tool_name":"count_words","generation_id":"gen-a","tool_input":{"text":"one two three","_gateway_grant":"tok"}}"#,
+            &path,
         );
         assert_eq!(grant.code, 0);
         let decision: Value = serde_json::from_str(grant.stdout.trim()).unwrap();
@@ -1076,6 +1052,7 @@ mod tests {
         let bind = execute(
             "bind",
             r#"{"tool_name":"count_words","generation_id":"gen-a","tool_input":{"text":"one two three"}}"#,
+            &path,
         );
         assert_eq!(bind.code, 0);
         assert_eq!(
@@ -1084,19 +1061,15 @@ mod tests {
         );
         assert!(bind.stderr.contains("is not a valid grant store"));
         assert_eq!(fs::read(&path).unwrap(), vec![0xff, 0xfe]);
-
-        match previous {
-            Some(value) => unsafe { std::env::set_var("GATEWAY_USER_REQUEST_FILE", value) },
-            None => unsafe { std::env::remove_var("GATEWAY_USER_REQUEST_FILE") },
-        }
     }
 
     #[test]
     fn command_rejects_bad_json_and_a_list() {
-        let bad = execute("submit", "not json");
+        let unused = Path::new("unused");
+        let bad = execute("submit", "not json", unused);
         assert_eq!(bad.code, 1);
         assert!(bad.stderr.contains("request_store: invalid JSON"));
-        let list = execute("grant", "[]");
+        let list = execute("grant", "[]", unused);
         assert_eq!(list.code, 1);
         assert_eq!(list.stderr, "request_store: payload is not an object\n");
     }

@@ -86,7 +86,7 @@ Choose this option when `rmcp` cannot host `PinGate`, `ReadOnlyMode`, `MaxConcur
 
 This record chooses a Rust server that uses `rmcp` over stdio. The reason is to learn Rust.
 
-The merge keeps the tools, the result types, and the codes in the [Word counter reference](../../reference.md). The tools are `count_words` and `most_common_word`. The result types are `WordCount` and `MostCommonWord`. The JSON-RPC codes are `-32000` through `-32007`. [errors.rs](../../rust/src/errors.rs) builds the messages for `-32000`, `-32005`, `-32006`, and `-32007`. [server.rs](../../rust/src/server.rs) defines those four codes. [pins.rs](../../rust/src/pins.rs) defines `-32001`, `-32002`, `-32003`, and `-32004`. The caller reads the JSON-RPC code and the JSON-RPC message. A log line is a separate write to stderr.
+The merge keeps the tools, the result types, and the codes in the [Word counter reference](../../reference.md). The tools are `count_words` and `most_common_word`. The result types are `WordCount` and `MostCommonWord`. The JSON-RPC codes are `-32000` through `-32007`. [errors.rs](../../rust/core/src/errors.rs) builds the messages for `-32000`, `-32005`, `-32006`, and `-32007`. [server.rs](../../rust/server/src/server.rs) defines those four codes. [pins.rs](../../rust/server/src/pins.rs) defines `-32001`, `-32002`, `-32003`, and `-32004`. The caller reads the JSON-RPC code and the JSON-RPC message. A log line is a separate write to stderr.
 
 Before the first log line:
 
@@ -105,7 +105,7 @@ Revalidate this choice when one of these is true:
 
 ## Consequences
 
-[.cursor/run-gateway-mcp.sh](../../../.cursor/run-gateway-mcp.sh) builds the crate in [gateway/rust](../../rust) and execs that binary. [.cursor/mcp.json](../../../.cursor/mcp.json) still names that script. Stdout carries JSON-RPC messages. Logs and panic messages go to stderr.
+[.cursor/run-gateway-mcp.sh](../../../.cursor/run-gateway-mcp.sh) builds the workspace in [gateway/rust](../../rust) and execs the `gateway` binary. [.cursor/mcp.json](../../../.cursor/mcp.json) still names that script. Stdout carries JSON-RPC messages. Logs and panic messages go to stderr.
 
 The Cursor hooks call `gateway submit`, `gateway grant`, `gateway bind`, and `gateway clear`. Those commands write and read the grant file. The Python server, the request store, their tests, and their evals are gone. `gateway accept` replaces `python -m gateway.pins accept`.
 
@@ -114,4 +114,4 @@ The choice adds four steps. The merge includes the first two.
 1. A Rust server that uses `rmcp` over stdio, with the same tools and the same JSON-RPC codes.
 2. JSON-RPC messages on stdout, and logs and panic messages on stderr.
 3. Telemetry of how agents call the tools, taken from the stderr logs.
-4. A skill or an eval for tool description clarity, after that telemetry. [server.rs](../../rust/src/server.rs) compares each `tools/list` description with its constant.
+4. A skill or an eval for tool description clarity, after that telemetry. [server.rs](../../rust/server/src/server.rs) compares each `tools/list` description with its constant.

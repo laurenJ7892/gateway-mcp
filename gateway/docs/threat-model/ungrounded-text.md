@@ -10,8 +10,8 @@ A model can invent a `text` argument that never appeared in the user request. `c
 
 ## Evaluation
 
-Applied. [server.rs](../../rust/src/server.rs) places `RequestGrounding` after `ApprovalGate`. The tests allow `count_words` when `text` equals the user request and block `text` that does not equal the request, including when one string contains the other. They cover an empty request, a partial phrase, the request file, bad UTF-8, and an extra string argument.
+Applied. [server.rs](../../rust/server/src/server.rs) places `RequestGrounding` after `ApprovalGate`. The tests allow `count_words` when `text` equals the user request and block `text` that does not equal the request, including when one string contains the other. They cover an empty request, a partial phrase, the request file, bad UTF-8, and an extra string argument.
 
 ## Server change
 
-Add `RequestGrounding` in [server.rs](../../rust/src/server.rs). The server constructs it with no `user_request`. Each call consumes one grant from `GATEWAY_USER_REQUEST_FILE` when the call carries that grant's token. Raise `{name} is blocked: an argument is not in the user request.` with code `-32007` when a string does not match or the token is missing. [laws.yaml](../../laws.yaml) records the rule. The server does not read that file.
+Add `RequestGrounding` in [server.rs](../../rust/server/src/server.rs). The server constructs it with no `user_request`. Each call consumes one grant from `GATEWAY_USER_REQUEST_FILE` when the call carries that grant's token. Raise `{name} is blocked: an argument is not in the user request.` with code `-32007` when a string does not match or the token is missing. [laws.yaml](../../laws.yaml) records the rule. The server does not read that file.

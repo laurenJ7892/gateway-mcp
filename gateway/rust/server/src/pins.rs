@@ -1,4 +1,6 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 
 use gateway_core::errors::GatewayError;
 use gateway_core::pins;
@@ -12,7 +14,8 @@ pub struct AcceptReport {
     pub errors: Vec<String>,
 }
 
-pub fn default_pins_path() -> PathBuf {
+#[cfg(test)]
+pub(crate) fn repo_pins_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../pins.json")
 }
 
@@ -116,7 +119,7 @@ mod tests {
 
     #[test]
     fn live_hashes_match_pins_json() {
-        let path = default_pins_path();
+        let path = repo_pins_path();
         let pins = load_pins(&path).unwrap();
         for tool in crate::tools::builtin_tools() {
             let expected = pins[&tool.name]["hash"].as_str().unwrap();

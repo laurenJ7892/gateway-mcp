@@ -4,7 +4,7 @@ The server registers two tools, `count_words` and `most_common_word`. `count_wor
 
 Start commands are in [Run the word counter](README.md).
 
-`rust/src/server.rs` runs timing, then drops a blocked grant, then `PinGate`, `ReadOnlyMode`, `MaxConcurrentCalls(4)`, `ApprovalGate`, and `RequestGrounding`. That order is outermost first. `count_words` has no approval step. `most_common_word` needs human approval. `count_words`, `most_common_word`, `WordCount`, `MostCommonWord`, `MAX_TEXT_LENGTH`, and the `text` description are in `rust/src/tools.rs`. Start the live server with `.cursor/run-gateway-mcp.sh`. That script sets `GATEWAY_USER_REQUEST_FILE`.
+`rust/server/src/server.rs` runs timing, then drops a blocked grant, then `PinGate`, `ReadOnlyMode`, `MaxConcurrentCalls(4)`, `ApprovalGate`, and `RequestGrounding`. That order is outermost first. `count_words` has no approval step. `most_common_word` needs human approval. `count_words`, `most_common_word`, `WordCount`, `MostCommonWord`, `MAX_TEXT_LENGTH`, and the `text` description are in `rust/server/src/tools.rs`. Start the live server with `.cursor/run-gateway-mcp.sh`. That script sets `GATEWAY_USER_REQUEST_FILE`.
 
 ## Tool
 
@@ -47,13 +47,13 @@ A call with `{"text": "one two three"}` returns `{"count": 3}` in `structured_co
 
 ## Errors
 
-The server returns a JSON-RPC error when 4 `tools/call` requests are already running. The JSON-RPC code is `-32000`. The message is `Too many calls are already running. The limit is 4.` `GatewayError::TooManyCalls` in `rust/src/errors.rs` builds that message.
+The server returns a JSON-RPC error when 4 `tools/call` requests are already running. The JSON-RPC code is `-32000`. The message is `Too many calls are already running. The limit is 4.` `GatewayError::TooManyCalls` in `rust/core/src/errors.rs` builds that message.
 
-`most_common_word` returns a JSON-RPC error. The code is `-32005`. The message is `most_common_word needs human approval.` `GatewayError::NeedsApproval` in `rust/src/errors.rs` builds that message.
+`most_common_word` returns a JSON-RPC error. The code is `-32005`. The message is `most_common_word needs human approval.` `GatewayError::NeedsApproval` in `rust/core/src/errors.rs` builds that message.
 
-`ReadOnlyMode` returns a JSON-RPC error when `read_only_hint` is not true. The code is `-32006`. The message is `{name} is blocked in read-only mode.` `GatewayError::WritesBlocked` in `rust/src/errors.rs` builds that message. A `ReadOnlyMode` with no server returns `Read-only mode has no server.` with code `-32006`.
+`ReadOnlyMode` returns a JSON-RPC error when `read_only_hint` is not true. The code is `-32006`. The message is `{name} is blocked in read-only mode.` `GatewayError::WritesBlocked` in `rust/core/src/errors.rs` builds that message. A `ReadOnlyMode` with no server returns `Read-only mode has no server.` with code `-32006`.
 
-`RequestGrounding` returns a JSON-RPC error when a stripped top-level string argument does not equal the stripped user request for that generation. The code is `-32007`. The message is `{name} is blocked: an argument is not in the user request.` `GatewayError::NotInUserRequest` in `rust/src/errors.rs` builds that message. A `RequestGrounding` with no server returns `Request grounding has no server.` with code `-32007`.
+`RequestGrounding` returns a JSON-RPC error when a stripped top-level string argument does not equal the stripped user request for that generation. The code is `-32007`. The message is `{name} is blocked: an argument is not in the user request.` `GatewayError::NotInUserRequest` in `rust/core/src/errors.rs` builds that message. A `RequestGrounding` with no server returns `Request grounding has no server.` with code `-32007`.
 
 ## Middleware
 

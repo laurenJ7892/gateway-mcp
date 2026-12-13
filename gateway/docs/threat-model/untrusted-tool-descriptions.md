@@ -2,7 +2,7 @@
 
 ## Threat
 
-`tools/list` returns the tool description and the argument description. A model can read those strings as instructions. [tools.rs](../../rust/src/tools.rs) sets the tool description for `count_words`. The tool description is `WORD_COUNT_TOOL_DESCRIPTION`, `Count words by splitting on whitespace.` The same file sets the `text` field description. That description is `TEXT_DESCRIPTION`, `Words are split on whitespace.` `tools/list` returns the string in either constant. The server lists the tool. The client chooses the tool. [First call](../../traces/first-call.md) records that choice.
+`tools/list` returns the tool description and the argument description. A model can read those strings as instructions. [tools.rs](../../rust/server/src/tools.rs) sets the tool description for `count_words`. The tool description is `WORD_COUNT_TOOL_DESCRIPTION`, `Count words by splitting on whitespace.` The same file sets the `text` field description. That description is `TEXT_DESCRIPTION`, `Words are split on whitespace.` `tools/list` returns the string in either constant. The server lists the tool. The client chooses the tool. [First call](../../traces/first-call.md) records that choice.
 
 ## Measure
 
@@ -14,4 +14,4 @@ Applied. `cargo run --bin evals -- tool_description` compares each listed descri
 
 ## Server change
 
-[tools.rs](../../rust/src/tools.rs) names `WORD_COUNT_TOOL_DESCRIPTION`, `WORD_COUNT_DESCRIPTION`, and `COUNT_DESCRIPTION`. It also names `TEXT_DESCRIPTION`. [server.rs](../../rust/src/server.rs) advertises `WORD_COUNT_TOOL_DESCRIPTION`. The `text` field uses `TEXT_DESCRIPTION`. The tests compare `tools/list` with those constants.
+[tools.rs](../../rust/server/src/tools.rs) names `WORD_COUNT_TOOL_DESCRIPTION`, `WORD_COUNT_DESCRIPTION`, and `COUNT_DESCRIPTION`. It also names `TEXT_DESCRIPTION`. [server.rs](../../rust/server/src/server.rs) advertises `WORD_COUNT_TOOL_DESCRIPTION`. The `text` field uses `TEXT_DESCRIPTION`. The tests compare `tools/list` with those constants.

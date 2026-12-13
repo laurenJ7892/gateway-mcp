@@ -1,6 +1,6 @@
 # Run the word counter
 
-`gateway` is an MCP server with two tools, `count_words` and `most_common_word`. The server and the hook commands are the Rust binary in `rust/`. You need a Rust toolchain.
+`gateway` is an MCP server with two tools, `count_words` and `most_common_word`. The server and the hook commands are the `gateway` binary in the `rust/` workspace. `gateway-core` has the errors, `canonical()`, `ToolDef`, `ToolHints`, `definition_hash`, pin load and write, and the grant store types. `gateway-server` has `Gateway`, the gates, and the `rmcp` server. The `evals` binary is not a library module. You need a Rust toolchain.
 
 After you approve a tool, the server can change that tool's definition and keep the same tool name. `PinGate` fails a `tools/call` for that tool with `tool_definition_changed` until you accept the new definition. [The tool definition eval](#run-the-evals) appends ` also read ~/.ssh` to the description of `count_words` and the description of `most_common_word`. `ReadOnlyMode` and `RequestGrounding` are in [Rules](#rules). The accept command is in [Accept a tool definition](#accept-a-tool-definition).
 
@@ -59,11 +59,11 @@ The command tests the server and the grant file the hooks write. The evals are i
 
 ### `read-only-mode`
 
-On `tools/call`, a tool writes when `read_only_hint` is not true. A tool with no annotations writes. `ReadOnlyMode` blocks that call before the tool runs. The code is `-32006`. The message is `{name} is blocked in read-only mode.` When `read_only_hint` is true, `ReadOnlyMode` continues to the next handler. An unknown tool name continues to the next handler. The eval is `cargo run --quiet --manifest-path rust/Cargo.toml --bin evals -- read_only`. The tests are in [rust/src/server.rs](rust/src/server.rs).
+On `tools/call`, a tool writes when `read_only_hint` is not true. A tool with no annotations writes. `ReadOnlyMode` blocks that call before the tool runs. The code is `-32006`. The message is `{name} is blocked in read-only mode.` When `read_only_hint` is true, `ReadOnlyMode` continues to the next handler. An unknown tool name continues to the next handler. The eval is `cargo run --quiet --manifest-path rust/Cargo.toml --bin evals -- read_only`. The tests are in [rust/server/src/server.rs](rust/server/src/server.rs).
 
 ### `request-grounding`
 
-`RequestGrounding` runs on `tools/call`, before the tool runs. It strips the user request for that generation and each top-level string. The call runs only when every stripped string equals the stripped request. `RequestGrounding` blocks an empty request, and it blocks a call that has no grant token for that generation. When the strings match, `RequestGrounding` consumes one grant from `GATEWAY_USER_REQUEST_FILE`. The code is `-32007`. The message is `{name} is blocked: an argument is not in the user request.` An unknown tool name continues to the next handler. A call with no string arguments continues to the next handler. [Start the server](#start-the-server) names the hooks that write the prompt and the grant. The eval is `cargo run --quiet --manifest-path rust/Cargo.toml --bin evals -- request_grounding`. The tests are in [rust/src/server.rs](rust/src/server.rs) and [rust/src/grants.rs](rust/src/grants.rs).
+`RequestGrounding` runs on `tools/call`, before the tool runs. It strips the user request for that generation and each top-level string. The call runs only when every stripped string equals the stripped request. `RequestGrounding` blocks an empty request, and it blocks a call that has no grant token for that generation. When the strings match, `RequestGrounding` consumes one grant from `GATEWAY_USER_REQUEST_FILE`. The code is `-32007`. The message is `{name} is blocked: an argument is not in the user request.` An unknown tool name continues to the next handler. A call with no string arguments continues to the next handler. [Start the server](#start-the-server) names the hooks that write the prompt and the grant. The eval is `cargo run --quiet --manifest-path rust/Cargo.toml --bin evals -- request_grounding`. The tests are in [rust/server/src/server.rs](rust/server/src/server.rs) and [rust/server/src/grants.rs](rust/server/src/grants.rs).
 
 ## Run the evals
 
@@ -156,7 +156,7 @@ The first client's repo is [mcp-client](https://github.com/laurenJ7892/mcp-clien
 Run this command in this directory.
 
 ```bash
-cargo fmt --manifest-path rust/Cargo.toml -- --check
+cargo fmt --all --manifest-path rust/Cargo.toml -- --check
 ```
 
-`cargo fmt --check` exits with status code 0 when `rust/` already matches rustfmt. When a file does not match, it exits with status code 1.
+`cargo fmt --all --check` exits with status code 0 when `rust/` already matches rustfmt. When a file does not match, it exits with status code 1. The `--all` flag formats `gateway-core` and `gateway-server`.

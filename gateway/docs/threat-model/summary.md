@@ -38,7 +38,7 @@ Threat: A client that reads `content` as the next instruction can follow a tool 
 
 Measure: Return a `WordCount`. `content` and `structured_content` do not include `text`.
 
-Evaluation: Applied for the `WordCount` result. [server.rs](../../rust/src/server.rs) checks that `content` is the JSON text of `{"count": N}`.
+Evaluation: Applied for the `WordCount` result. [server.rs](../../rust/server/src/server.rs) checks that `content` is the JSON text of `{"count": N}`.
 
 Commit:
 
