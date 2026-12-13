@@ -245,7 +245,7 @@ pub fn execute(command: &str, stdin: &str, path: &Path) -> CommandOutput {
             return CommandOutput {
                 code: 1,
                 stdout: String::new(),
-                stderr: "request_store: invalid JSON (JSONDecodeError)\n".to_string(),
+                stderr: "request_store: invalid JSON\n".to_string(),
             };
         }
     };

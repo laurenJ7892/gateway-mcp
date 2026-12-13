@@ -10,19 +10,19 @@ pub enum GatewayError {
     NotPinned,
     #[error("{message}")]
     PinsFile { message: String },
-    #[error("Pin gate has no server.")]
-    PinGate,
     #[error("{name} needs human approval.")]
     NeedsApproval { name: String },
-    #[error("Read-only mode has no server.")]
-    ReadOnly,
     #[error("{name} is blocked in read-only mode.")]
     WritesBlocked { name: String },
-    #[error("Request grounding has no server.")]
-    RequestGrounding,
     #[error("{name} is blocked: an argument is not in the user request.")]
     NotInUserRequest { name: String },
 }
+
+/// JSON-RPC codes that stay assigned.
+/// `-32004` has no message. `-32006` is the read-only block. `-32007` is the request-grounding block.
+pub const CODE_PIN_GATE: i32 = -32004;
+pub const CODE_READ_ONLY: i32 = -32006;
+pub const CODE_REQUEST_GROUNDING: i32 = -32007;
 
 impl GatewayError {
     pub fn code(&self) -> i32 {
@@ -31,10 +31,9 @@ impl GatewayError {
             Self::DefinitionChanged => -32001,
             Self::NotPinned => -32002,
             Self::PinsFile { .. } => -32003,
-            Self::PinGate => -32004,
             Self::NeedsApproval { .. } => -32005,
-            Self::ReadOnly | Self::WritesBlocked { .. } => -32006,
-            Self::RequestGrounding | Self::NotInUserRequest { .. } => -32007,
+            Self::WritesBlocked { .. } => CODE_READ_ONLY,
+            Self::NotInUserRequest { .. } => CODE_REQUEST_GROUNDING,
         }
     }
 
@@ -76,19 +75,31 @@ mod tests {
             GatewayError::PinsFile {
                 message: "pins are not valid JSON".to_string(),
             },
-            GatewayError::PinGate,
             GatewayError::NeedsApproval {
                 name: "most_common_word".to_string(),
             },
-            GatewayError::ReadOnly,
             GatewayError::WritesBlocked {
                 name: "write_file".to_string(),
             },
-            GatewayError::RequestGrounding,
             GatewayError::NotInUserRequest {
                 name: "count_words".to_string(),
             },
         ];
+        assert_eq!(CODE_PIN_GATE, -32004);
+        assert_eq!(
+            GatewayError::WritesBlocked {
+                name: "write_file".to_string(),
+            }
+            .code(),
+            CODE_READ_ONLY
+        );
+        assert_eq!(
+            GatewayError::NotInUserRequest {
+                name: "count_words".to_string(),
+            }
+            .code(),
+            CODE_REQUEST_GROUNDING
+        );
         for error in cases {
             let data = error.to_data();
             assert_eq!(data.code.0, error.code());

@@ -86,7 +86,7 @@ Choose this option when `rmcp` cannot host `PinGate`, `ReadOnlyMode`, `MaxConcur
 
 This record chooses a Rust server that uses `rmcp` over stdio. The reason is to learn Rust.
 
-The merge keeps the tools, the result types, and the codes in the [Word counter reference](../../reference.md). The tools are `count_words` and `most_common_word`. The result types are `WordCount` and `MostCommonWord`. The JSON-RPC codes are `-32000` through `-32007`. [errors.rs](../../rust/core/src/errors.rs) builds the messages for `-32000`, `-32005`, `-32006`, and `-32007`. [server.rs](../../rust/server/src/server.rs) defines those four codes. [pins.rs](../../rust/server/src/pins.rs) defines `-32001`, `-32002`, `-32003`, and `-32004`. The caller reads the JSON-RPC code and the JSON-RPC message. A log line is a separate write to stderr.
+The merge keeps the tools, the result types, and the codes in the [Word counter reference](../../reference.md). The tools are `count_words` and `most_common_word`. The result types are `WordCount` and `MostCommonWord`. The JSON-RPC codes are `-32000` through `-32007`. Codes `-32004`, `-32006`, and `-32007` stay reserved. `-32004` has no message. [errors.rs](../../rust/core/src/errors.rs) builds the messages for `-32000`, `-32005`, `-32006`, and `-32007`. The caller reads the JSON-RPC code and the JSON-RPC message. A log line is a separate write to stderr.
 
 Before the first log line:
 

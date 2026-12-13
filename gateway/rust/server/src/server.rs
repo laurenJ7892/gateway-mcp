@@ -57,7 +57,6 @@ pub struct Gateway {
     tools: Arc<Mutex<Vec<ToolDef>>>,
     active: Arc<Mutex<u32>>,
     pub gates: Gates,
-    pub bound: bool,
     pub user_request: Option<String>,
     pub approval_registered: HashSet<String>,
     pub approval_open: HashSet<String>,
@@ -81,7 +80,6 @@ impl Gateway {
             tools: Arc::new(Mutex::new(tools)),
             active: Arc::new(Mutex::new(0)),
             gates: Gates::live(),
-            bound: true,
             user_request: None,
             approval_registered,
             approval_open,
@@ -169,9 +167,6 @@ impl Gateway {
     }
 
     fn pin_gate(&self, name: Option<&str>) -> Result<(), rmcp::ErrorData> {
-        if !self.bound {
-            return Err(GatewayError::PinGate.to_data());
-        }
         let Some(name) = name else {
             return Ok(());
         };
@@ -185,9 +180,6 @@ impl Gateway {
     }
 
     fn read_only_gate(&self, name: Option<&str>) -> Result<(), rmcp::ErrorData> {
-        if !self.bound {
-            return Err(GatewayError::ReadOnly.to_data());
-        }
         let Some(name) = name else {
             return Ok(());
         };
@@ -222,9 +214,6 @@ impl Gateway {
         name: Option<&str>,
         arguments: &mut Option<Map<String, Value>>,
     ) -> Result<(), rmcp::ErrorData> {
-        if !self.bound {
-            return Err(GatewayError::RequestGrounding.to_data());
-        }
         let Some(name) = name else {
             strip_grant(arguments);
             return Ok(());
@@ -661,40 +650,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unset_server_and_invalid_pins_use_their_codes() {
-        let mut gateway = Gateway::new(PathBuf::from("unused"));
-        gateway.bound = false;
-        gateway.gates = Gates {
-            pin: true,
-            ..Gates::none()
-        };
-        let error = gateway
-            .invoke("count_words", args("one"))
-            .await
-            .unwrap_err();
-        assert_eq!(error.code.0, GatewayError::PinGate.code());
-        assert_eq!(error.message, GatewayError::PinGate.message());
-
-        gateway.gates = Gates {
-            read_only: true,
-            ..Gates::none()
-        };
-        let error = gateway.invoke("write_file", None).await.unwrap_err();
-        assert_eq!(error.code.0, GatewayError::ReadOnly.code());
-        assert_eq!(error.message, GatewayError::ReadOnly.message());
-
-        gateway.gates = Gates {
-            grounding: true,
-            ..Gates::none()
-        };
-        gateway.user_request = Some("one".to_string());
-        let error = gateway
-            .invoke("count_words", args("one"))
-            .await
-            .unwrap_err();
-        assert_eq!(error.code.0, GatewayError::RequestGrounding.code());
-        assert_eq!(error.message, GatewayError::RequestGrounding.message());
-
+    async fn invalid_pins_use_their_code() {
         let dir = temp_dir();
         let path = dir.join("pins.json");
         std::fs::write(&path, "{").unwrap();
@@ -781,7 +737,7 @@ mod tests {
         assert_eq!(plain_ran.load(Ordering::SeqCst), 0);
         assert_eq!(
             gateway.invoke("unset_hint", None).await.unwrap_err().code.0,
-            GatewayError::ReadOnly.code()
+            crate::errors::CODE_READ_ONLY
         );
         assert_eq!(unset_ran.load(Ordering::SeqCst), 0);
         assert!(gateway.invoke("add_note", args("hello")).await.is_ok());
@@ -836,7 +792,7 @@ mod tests {
                 .unwrap_err()
                 .code
                 .0,
-            GatewayError::RequestGrounding.code()
+            crate::errors::CODE_REQUEST_GROUNDING
         );
         gateway.user_request = Some("  one two three\n".to_string());
         assert!(
@@ -859,7 +815,7 @@ mod tests {
                 .unwrap_err()
                 .code
                 .0,
-            GatewayError::RequestGrounding.code()
+            crate::errors::CODE_REQUEST_GROUNDING
         );
         gateway.user_request = Some("one two three".to_string());
         assert_eq!(
@@ -869,7 +825,7 @@ mod tests {
                 .unwrap_err()
                 .code
                 .0,
-            GatewayError::RequestGrounding.code()
+            crate::errors::CODE_REQUEST_GROUNDING
         );
         let (ping, ping_ran) = marker("ping", Some(ToolHints::read_only()));
         gateway = Gateway::with_tools(PathBuf::from("unused"), vec![count_words_tool(), ping]);
@@ -914,7 +870,7 @@ mod tests {
             .invoke("count_words", args("one two three"))
             .await
             .unwrap_err();
-        assert_eq!(missing.code.0, GatewayError::RequestGrounding.code());
+        assert_eq!(missing.code.0, crate::errors::CODE_REQUEST_GROUNDING);
         let bad = dir.join("bad");
         std::fs::write(&bad, [0xff, 0xfe]).unwrap();
         gateway.request_file = Some(bad);
@@ -925,7 +881,7 @@ mod tests {
                 .unwrap_err()
                 .code
                 .0,
-            GatewayError::RequestGrounding.code()
+            crate::errors::CODE_REQUEST_GROUNDING
         );
     }
 
@@ -1004,7 +960,7 @@ mod tests {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../laws.yaml");
         let text = std::fs::read_to_string(path).unwrap();
         assert!(text.contains("read-only-mode"));
-        assert!(text.contains(&GatewayError::ReadOnly.code().to_string()));
+        assert!(text.contains(&crate::errors::CODE_READ_ONLY.to_string()));
         assert!(
             text.contains(
                 &GatewayError::WritesBlocked {
@@ -1014,7 +970,7 @@ mod tests {
             )
         );
         assert!(text.contains("request-grounding"));
-        assert!(text.contains(&GatewayError::RequestGrounding.code().to_string()));
+        assert!(text.contains(&crate::errors::CODE_REQUEST_GROUNDING.to_string()));
         assert!(
             text.contains(
                 &GatewayError::NotInUserRequest {
