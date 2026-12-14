@@ -24,6 +24,17 @@ The `stop` hook removes that generation. When a later check blocks the call, `Dr
 
 The tool, the errors, and the middleware are in [Word counter reference](reference.md). [Changelog](CHANGELOG.md) lists the changes to `count_words`.
 
+## List the tools
+
+Run these commands in this directory.
+
+```bash
+cargo build --manifest-path rust/Cargo.toml --bin gateway
+cargo run --quiet --manifest-path ../client/Cargo.toml
+```
+
+`client` spawns `gateway` over stdio, sends `initialize` and `tools/list`, and prints `count_words` and `most_common_word`. The client workspace is [client/](../client).
+
 ## Accept a tool definition
 
 `PinGate` checks each `tools/call` against `pins.json`. The `PinGate` check is the fix for the tool-update gap in [ETUDE](https://arxiv.org/abs/2611.01976). The definition stored at accept time can differ from the definition on a later call.
@@ -149,7 +160,7 @@ Recorded calls are in `traces/`. [First call](traces/first-call.md) records one 
 
 [003. Rust server](docs/adr/003-rust-server.md) is accepted. The date is 2026-12-09. That record chooses a Rust server that uses `rmcp` over stdio to learn Rust. `.cursor/run-gateway-mcp.sh` builds and runs that binary. Stdout carries JSON-RPC messages, and logs go to stderr. Telemetry comes after this merge. A skill or an eval for tool description clarity comes after that telemetry.
 
-The first client's repo is [mcp-client](https://github.com/laurenJ7892/mcp-client). `model-client` sends one prompt to `grok-4.7`. It runs each tool call through this gateway. The run command is in the [mcp-client README](https://github.com/laurenJ7892/mcp-client/blob/main/README.md). From the mcp-client checkout, this gateway is at `../../agent-trust-gateway/gateway`.
+The client workspace is [client/](../client). `client` spawns `gateway` over stdio, sends `initialize` and `tools/list`, and prints `count_words` and `most_common_word`.
 
 ## Format
 
@@ -160,3 +171,9 @@ cargo fmt --all --manifest-path rust/Cargo.toml -- --check
 ```
 
 `cargo fmt --all --check` exits with status code 0 when `rust/` already matches rustfmt. When a file does not match, it exits with status code 1. The `--all` flag formats `gateway-core` and `gateway-server`.
+
+```bash
+cargo fmt --all --manifest-path ../client/Cargo.toml -- --check
+```
+
+That command checks `client/`. It exits with status code 0 when `client/` matches rustfmt, and with status code 1 when a file does not.

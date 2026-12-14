@@ -61,7 +61,7 @@ Choose this option when any of these is true:
 
 ## Decision
 
-This record chooses the script for the first client. That client only has to print a word count, and the script shows each step. The client is a new repo. This gateway stays the MCP server from [001. Orchestration](001-orchestration.md). `ApprovalGate` stays the server check for `most_common_word`.
+This record chooses the script for the first client. That client only has to print a word count, and the script shows each step. The client is the [client/](../../../client) workspace in this repo. This gateway stays the MCP server from [001. Orchestration](001-orchestration.md). `ApprovalGate` stays the server check for `most_common_word`.
 
 Add Pydantic AI in this order after that first script works:
 
@@ -75,4 +75,4 @@ Revalidate the script when the first of those five is required. Spending `retrie
 
 ## Consequences
 
-This record does not change the gateway server, the tests, or the traces. The client repo does not exist yet. The first script lists the tools, calls the stub, sends `count_words` through the gateway, and prints `The text has N words.` The script appends `most_common_word needs human approval.` to the messages. The table names the Pydantic AI behavior that script lacks. Client approval does not remove `ApprovalGate`.
+This record does not change the gateway server, the tests, or the traces. The client workspace is [client/](../../../client). `client` lists the tools and prints their names. The script lists the tools, calls the stub, sends `count_words` through the gateway, and prints `The text has N words.` The script appends `most_common_word needs human approval.` to the messages. The table names the Pydantic AI behavior that script lacks. Client approval does not remove `ApprovalGate`.
