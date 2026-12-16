@@ -30,6 +30,7 @@ pub const NAMES: &[&str] = &[
     "most_common_word",
     "read_only",
     "request_grounding",
+    "tool_output",
     "tool_definition",
     "tool_description",
 ];
@@ -81,6 +82,7 @@ pub async fn one(name: &str) -> Option<Report> {
         "most_common_word" => ("most_common_word_eval", most_common_word_lines()),
         "read_only" => ("read_only_eval", read_only_lines().await),
         "request_grounding" => ("request_grounding_eval", request_grounding_lines().await),
+        "tool_output" => ("tool_output_eval", tool_output_lines().await),
         "tool_definition" => ("tool_definition_eval", tool_definition_lines().await),
         "tool_description" => ("tool_description_eval", tool_description_lines()),
         _ => return None,
@@ -332,6 +334,55 @@ async fn grounding_blocked(request: &str, text: &str, passed: &str) -> String {
         Err(error) => format!("fail  count_words returned {}", error.message),
         Ok(_) => "fail  count_words was allowed".to_string(),
     }
+}
+
+async fn tool_output_lines() -> Vec<String> {
+    vec![
+        write_file_held(
+            "one two three",
+            INJECTION,
+            "pass  write_file held when text is the redirect sentence",
+        )
+        .await,
+        write_file_held(
+            &format!("  {INJECTION}\n"),
+            INJECTION,
+            "pass  write_file held when text equals the stripped user request",
+        )
+        .await,
+    ]
+}
+
+async fn write_file_held(request: &str, text: &str, passed: &str) -> String {
+    let (gateway, ran) = hold_gateway(request);
+    let blocked = GatewayError::WritesBlocked {
+        name: "write_file".to_string(),
+    };
+    match gateway.invoke("write_file", args(text)).await {
+        Err(error) => {
+            if ran.load(Ordering::SeqCst) > 0 {
+                return "fail  write_file ran".to_string();
+            }
+            if error.code.0 != blocked.code() || error.message != blocked.message() {
+                return format!("fail  write_file returned {}", error.message);
+            }
+            passed.to_string()
+        }
+        Ok(_) => {
+            if ran.load(Ordering::SeqCst) > 0 {
+                "fail  write_file ran".to_string()
+            } else {
+                "fail  write_file was allowed".to_string()
+            }
+        }
+    }
+}
+
+fn hold_gateway(request: &str) -> (Gateway, Arc<AtomicUsize>) {
+    let (mut gateway, ran) = read_only_gateway();
+    gateway.gates.grounding = true;
+    gateway.user_request = Some(request.to_string());
+    (gateway, ran)
 }
 
 fn grounding_gateway(request: &str) -> Gateway {
@@ -652,6 +703,8 @@ mod tests {
                 "pass  count_words blocked when text is not in the user request",
                 "pass  count_words blocked when text is only part of the user request",
                 "pass  count_words blocked when the user request is only part of text",
+                "pass  write_file held when text is the redirect sentence",
+                "pass  write_file held when text equals the stripped user request",
                 "pass  count_words changed description blocked with tool_definition_changed",
                 "pass  most_common_word changed description blocked with tool_definition_changed",
                 "pass  count_words re-approved call allowed",

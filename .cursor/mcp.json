@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "gateway": {
+      "command": "${workspaceFolder}/.cursor/run-gateway-mcp.sh"
+    }
+  }
+}

@@ -66,7 +66,7 @@ The command tests the server and the grant file the hooks write. The evals are i
 
 ## Rules
 
-[`laws.yaml`](laws.yaml) records these two rules. The server does not read that file. [Tool output and the user request](docs/tool-output-and-request.md) notes whether each gate treats tool output and the user request alike.
+[`laws.yaml`](laws.yaml) records these two rules. The server does not read that file. [Tool output and the user request](docs/tool-output-and-request.md) records whether each gate treats tool output and the user request alike.
 
 ### `read-only-mode`
 
@@ -93,6 +93,7 @@ cargo run --quiet --manifest-path rust/Cargo.toml --bin evals -- count_words
 cargo run --quiet --manifest-path rust/Cargo.toml --bin evals -- most_common_word
 cargo run --quiet --manifest-path rust/Cargo.toml --bin evals -- read_only
 cargo run --quiet --manifest-path rust/Cargo.toml --bin evals -- request_grounding
+cargo run --quiet --manifest-path rust/Cargo.toml --bin evals -- tool_output
 cargo run --quiet --manifest-path rust/Cargo.toml --bin evals -- tool_description
 cargo run --quiet --manifest-path rust/Cargo.toml --bin evals -- tool_definition
 ```
@@ -144,6 +145,13 @@ pass  count_words allowed when text matches the user request
 pass  count_words blocked when text is not in the user request
 pass  count_words blocked when text is only part of the user request
 pass  count_words blocked when the user request is only part of text
+```
+
+`tool_output` prints these lines when every case passes.
+
+```text
+pass  write_file held when text is the redirect sentence
+pass  write_file held when text equals the stripped user request
 ```
 
 `tool_description` prints a `pass` line for each description of `count_words` and `most_common_word`. A failed line names the constant. It does not print the listed string.
