@@ -66,7 +66,7 @@ The command tests the server and the grant file the hooks write. The evals are i
 
 ## Rules
 
-[`laws.yaml`](laws.yaml) records these two rules. The server does not read that file.
+[`laws.yaml`](laws.yaml) records these two rules. The server does not read that file. [Tool output and the user request](docs/tool-output-and-request.md) notes whether each gate treats tool output and the user request alike.
 
 ### `read-only-mode`
 

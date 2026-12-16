@@ -59,6 +59,8 @@ Do not reuse `-32004`, `-32006`, or `-32007` for a new error. The server does no
 
 ## Middleware
 
+[Tool output and the user request](docs/tool-output-and-request.md) notes whether each gate treats tool output and the user request alike.
+
 `TimingLog` writes one line with the tracing target `gateway.middleware`. The line names a tool call by the tool name. The line names any other message by its method. The elapsed time has two decimal places. When `count_words` takes 0.48 milliseconds and returns a tool result, the line is `count_words completed in 0.48ms`. When the call returns a JSON-RPC error, the line is `count_words failed in 0.48ms`.
 
 `DropBlockedGrant` follows `TimingLog`. When a later check blocks the tool, it removes the grant whose token is on that call.
