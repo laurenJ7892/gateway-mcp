@@ -116,4 +116,4 @@ The choice adds four steps. The merge includes the first two.
 3. Telemetry of how agents call the tools, taken from the stderr logs.
 4. A skill or an eval for tool description clarity, after that telemetry. [server.rs](../../rust/server/src/server.rs) compares each `tools/list` description with its constant.
 
-The client workspace is [client/](../../../client). `client` spawns this server over stdio, sends `initialize` and `tools/list`, and prints the tool names.
+The client workspace is [client/](../../../client). `client` spawns this server over stdio, sends `initialize` and `tools/list`, and prints the tool names. When you pass the text to count, `client` calls `count_words` and prints the `WordCount`.

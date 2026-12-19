@@ -37,6 +37,7 @@ pub const NAMES: &[&str] = &[
     "tool_definition",
     "tool_description",
     "nesting",
+    "client",
 ];
 
 pub struct Report {
@@ -90,6 +91,7 @@ pub async fn one(name: &str) -> Option<Report> {
         "tool_definition" => ("tool_definition_eval", tool_definition_lines().await),
         "tool_description" => ("tool_description_eval", tool_description_lines()),
         "nesting" => ("nesting_eval", nesting_lines().await),
+        "client" => ("client_eval", client_lines().await),
         _ => return None,
     };
     Some(Report { name: title, lines })
@@ -802,6 +804,106 @@ fn raw_value_nesting(layers: usize) -> String {
     nested
 }
 
+async fn client_lines() -> Vec<String> {
+    vec![client_count_words().await]
+}
+
+async fn client_count_words() -> String {
+    match run_client_count_words().await {
+        Ok(()) => "pass  client returns {\"count\": 3} for 'one two three'".to_string(),
+        Err(reason) => format!("fail  {reason}"),
+    }
+}
+
+async fn run_client_count_words() -> Result<(), String> {
+    let gateway = gateway_bin()?;
+    let client = build_client()?;
+    let child = Command::new(&client)
+        .arg("one two three")
+        .env("GATEWAY_BIN", &gateway)
+        .env_remove("GATEWAY_TOOL_DELAY_MS")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| format!("client did not start: {error}"))?;
+    let output = timeout(Duration::from_secs(15), child.wait_with_output())
+        .await
+        .map_err(|_| "client timed out".to_string())?
+        .map_err(|error| format!("client wait failed: {error}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "client exited {}: {}",
+            output.status,
+            stderr.trim()
+        ));
+    }
+    let stdout = String::from_utf8(output.stdout)
+        .map_err(|error| format!("client stdout was not UTF-8: {error}"))?;
+    let value: Value = serde_json::from_str(stdout.trim())
+        .map_err(|error| format!("client stdout was not JSON ({error}): {stdout}"))?;
+    if value != json!({"count": 3}) {
+        return Err(format!(
+            "client returned {value}, expected {{\"count\": 3}}"
+        ));
+    }
+    Ok(())
+}
+
+fn build_client() -> Result<PathBuf, String> {
+    let manifest = client_manifest()?;
+    let status = std::process::Command::new("cargo")
+        .args(["build", "--bin", "client", "--manifest-path"])
+        .arg(&manifest)
+        .env_remove("CARGO_TARGET_DIR")
+        .status()
+        .map_err(|error| format!("cargo build client failed: {error}"))?;
+    if !status.success() {
+        return Err("client build failed".to_string());
+    }
+    let root = manifest
+        .parent()
+        .ok_or_else(|| "client manifest has no directory".to_string())?;
+    let binary = root.join("target/debug/client");
+    if binary.is_file() {
+        Ok(binary)
+    } else {
+        Err(format!("client binary is missing at {}", binary.display()))
+    }
+}
+
+fn client_manifest() -> Result<PathBuf, String> {
+    let mut starts = Vec::new();
+    if let Ok(dir) = env::current_dir() {
+        starts.push(dir);
+    }
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            starts.push(dir.to_path_buf());
+        }
+    }
+    starts.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+    for start in starts {
+        if let Some(path) = nearest_client_manifest(&start) {
+            return Ok(path);
+        }
+    }
+    Err("client/Cargo.toml is missing".to_string())
+}
+
+fn nearest_client_manifest(start: &Path) -> Option<PathBuf> {
+    let mut dir = Some(start);
+    while let Some(current) = dir {
+        let candidate = current.join("client/Cargo.toml");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        dir = current.parent();
+    }
+    None
+}
+
 fn gateway_bin() -> Result<PathBuf, String> {
     let exe = env::current_exe().map_err(|error| format!("current exe is unknown: {error}"))?;
     let dir = exe
@@ -917,6 +1019,7 @@ mod tests {
                 "pass  most_common_word count description",
                 "pass  tools/call nested more than 128 levels blocked with recursion limit exceeded",
                 "pass  tools/call RawValue nesting blocked with unsupported nesting of RawValue",
+                "pass  client returns {\"count\": 3} for 'one two three'",
             ]
         );
     }

@@ -75,4 +75,4 @@ Revalidate the script when the first of those five is required. Spending `retrie
 
 ## Consequences
 
-This record does not change the gateway server, the tests, or the traces. The client workspace is [client/](../../../client). `client` lists the tools and prints their names. The script lists the tools, calls the stub, sends `count_words` through the gateway, and prints `The text has N words.` The script appends `most_common_word needs human approval.` to the messages. The table names the Pydantic AI behavior that script lacks. Client approval does not remove `ApprovalGate`.
+This record does not change the gateway server, the tests, or the traces. The client workspace is [client/](../../../client). `client` lists the tools and prints their names. When you pass the text to count, `client` calls `count_words` and prints the `WordCount`. The script lists the tools, calls the stub, sends `count_words` through the gateway, and prints `The text has N words.` The script appends `most_common_word needs human approval.` to the messages. The table names the Pydantic AI behavior that script lacks. Client approval does not remove `ApprovalGate`.

@@ -178,7 +178,9 @@ dependencies = [
 name = "gateway-client"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "rmcp",
+ "serde_json",
  "tokio",
 ]
 

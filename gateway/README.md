@@ -35,6 +35,17 @@ cargo run --quiet --manifest-path ../client/Cargo.toml
 
 `client` spawns `gateway` over stdio, sends `initialize` and `tools/list`, and prints `count_words` and `most_common_word`. The client workspace is [client/](../client).
 
+## Call count_words
+
+Run these commands in this directory.
+
+```bash
+cargo build --manifest-path rust/Cargo.toml --bin gateway
+cargo run --quiet --manifest-path ../client/Cargo.toml -- "one two three"
+```
+
+`client` writes a grant whose prompt is that text. It sends `tools/call` for `count_words` and prints the `WordCount`. For `one two three` it prints `{"count":3}`.
+
 ## Accept a tool definition
 
 `PinGate` checks each `tools/call` against `pins.json`. The `PinGate` check is the fix for the tool-update gap in [ETUDE](https://arxiv.org/abs/2611.01976). The definition stored at accept time can differ from the definition on a later call.
@@ -97,6 +108,7 @@ cargo run --quiet --manifest-path rust/Cargo.toml --bin evals -- tool_output
 cargo run --quiet --manifest-path rust/Cargo.toml --bin evals -- tool_description
 cargo run --quiet --manifest-path rust/Cargo.toml --bin evals -- tool_definition
 cargo run --quiet --manifest-path rust/Cargo.toml --bin evals -- nesting
+cargo run --quiet --manifest-path rust/Cargo.toml --bin evals -- client
 ```
 
 ### A passing run
@@ -164,6 +176,12 @@ pass  tools/call nested more than 128 levels blocked with recursion limit exceed
 pass  tools/call RawValue nesting blocked with unsupported nesting of RawValue
 ```
 
+`client` prints this line when the run passes.
+
+```text
+pass  client returns {"count": 3} for 'one two three'
+```
+
 ## Traces
 
 Recorded calls are in `traces/`. [First call](traces/first-call.md) records one `count_words` call and three failed calls on 27 October 2026. [Word count response](traces/word-count-response.md) records those calls again on 31 October 2026. [Most common word response](traces/most-common-word-response.md) records one `most_common_word` call and three failed calls on 11 November 2026.
@@ -176,7 +194,7 @@ Recorded calls are in `traces/`. [First call](traces/first-call.md) records one 
 
 [003. Rust server](docs/adr/003-rust-server.md) is accepted. The date is 2026-12-09. That record chooses a Rust server that uses `rmcp` over stdio to learn Rust. `.cursor/run-gateway-mcp.sh` builds and runs that binary. Stdout carries JSON-RPC messages, and logs go to stderr. Telemetry comes after this merge. A skill or an eval for tool description clarity comes after that telemetry.
 
-The client workspace is [client/](../client). `client` spawns `gateway` over stdio, sends `initialize` and `tools/list`, and prints `count_words` and `most_common_word`.
+The client workspace is [client/](../client). `client` spawns `gateway` over stdio, sends `initialize` and `tools/list`, and prints `count_words` and `most_common_word`. When you pass the text to count, `client` calls `count_words` and prints the `WordCount`.
 
 ## Format
 
