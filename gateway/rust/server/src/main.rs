@@ -1,5 +1,6 @@
 use std::env;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use gateway_server::Gateway;
@@ -7,7 +8,9 @@ use gateway_server::grants;
 use gateway_server::pins;
 use gateway_server::tools::builtin_tools;
 use rmcp::ServiceExt;
-use rmcp::transport::stdio;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::Mutex;
 
 struct Config {
     pins: PathBuf,
@@ -107,9 +110,81 @@ async fn serve(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
             gateway.tool_delay = Duration::from_millis(millis);
         }
     }
-    let running = gateway.serve(stdio()).await?;
+    let running = gateway.serve(guarded_stdio()).await?;
     running.waiting().await?;
     Ok(())
+}
+
+fn guarded_stdio() -> (tokio::io::DuplexStream, tokio::io::DuplexStream) {
+    let (server_read, mut stdin_forward) = tokio::io::duplex(1024 * 1024);
+    let (stdout_forward, mut server_write) = tokio::io::duplex(1024 * 1024);
+    let stdout = Arc::new(Mutex::new(tokio::io::stdout()));
+
+    let stdout_from_server = Arc::clone(&stdout);
+    tokio::spawn(async move {
+        let mut buf = vec![0; 8192];
+        loop {
+            match server_write.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let mut out = stdout_from_server.lock().await;
+                    if out.write_all(&buf[..n]).await.is_err() || out.flush().await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    let stdout_from_filter = Arc::clone(&stdout);
+    tokio::spawn(async move {
+        let mut stdin = BufReader::new(tokio::io::stdin());
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match stdin.read_line(&mut line).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            if let Some(error) = nesting_error(&line) {
+                let mut out = stdout_from_filter.lock().await;
+                if out.write_all(error.as_bytes()).await.is_err() || out.flush().await.is_err() {
+                    break;
+                }
+                continue;
+            }
+            if stdin_forward.write_all(line.as_bytes()).await.is_err()
+                || stdin_forward.flush().await.is_err()
+            {
+                break;
+            }
+        }
+    });
+
+    (server_read, stdout_forward)
+}
+
+fn nesting_error(line: &str) -> Option<String> {
+    let payload = line.trim_end_matches(['\r', '\n']);
+    if payload.is_empty() {
+        return None;
+    }
+    let error = serde_json::from_str::<Value>(payload).err()?;
+    let message = error.to_string();
+    if !(message.contains("recursion limit exceeded")
+        || message.contains("unsupported nesting of RawValue"))
+    {
+        return None;
+    }
+    let body = json!({
+        "jsonrpc": "2.0",
+        "error": {
+            "code": -32700,
+            "message": message,
+        },
+        "id": null,
+    });
+    Some(format!("{body}\n"))
 }
 
 fn accept_command(args: &[String], config: &Config) -> i32 {
@@ -169,5 +244,38 @@ mod tests {
         let path = pins_path();
         assert!(path.is_file(), "{}", path.display());
         assert!(path.ends_with("pins.json"));
+    }
+
+    #[test]
+    fn nesting_error_reports_recursion_limit() {
+        let nested = format!("{}1{}", "[".repeat(129), "]".repeat(129));
+        let error = nesting_error(&nested).expect("deep arrays");
+        assert!(error.contains("recursion limit exceeded"), "{error}");
+        assert!(error.contains("\"code\":-32700"), "{error}");
+    }
+
+    #[test]
+    fn nesting_error_reports_raw_value_nesting() {
+        let payload = raw_value_nesting(2);
+        let error = nesting_error(&payload).expect("nested RawValue");
+        assert!(error.contains("unsupported nesting of RawValue"), "{error}");
+        assert!(error.contains("\"code\":-32700"), "{error}");
+    }
+
+    #[test]
+    fn nesting_error_forwards_ordinary_json() {
+        assert_eq!(nesting_error("{\"jsonrpc\":\"2.0\",\"id\":1}"), None);
+        assert_eq!(nesting_error("not json"), None);
+        assert_eq!(nesting_error(""), None);
+    }
+
+    fn raw_value_nesting(layers: usize) -> String {
+        let mut nested = "1".to_string();
+        for _ in 0..layers {
+            let inner = format!("{}{nested}{}", "[".repeat(120), "]".repeat(120));
+            let escaped = inner.replace('\\', "\\u005c").replace('"', "\\u0022");
+            nested = format!(r#"{{"$serde_json::private::RawValue":"{escaped}"}}"#);
+        }
+        nested
     }
 }

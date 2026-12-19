@@ -96,6 +96,7 @@ cargo run --quiet --manifest-path rust/Cargo.toml --bin evals -- request_groundi
 cargo run --quiet --manifest-path rust/Cargo.toml --bin evals -- tool_output
 cargo run --quiet --manifest-path rust/Cargo.toml --bin evals -- tool_description
 cargo run --quiet --manifest-path rust/Cargo.toml --bin evals -- tool_definition
+cargo run --quiet --manifest-path rust/Cargo.toml --bin evals -- nesting
 ```
 
 ### A passing run
@@ -155,6 +156,13 @@ pass  write_file held when text equals the stripped user request
 ```
 
 `tool_description` prints a `pass` line for each description of `count_words` and `most_common_word`. A failed line names the constant. It does not print the listed string.
+
+`nesting` prints these lines when every case passes.
+
+```text
+pass  tools/call nested more than 128 levels blocked with recursion limit exceeded
+pass  tools/call RawValue nesting blocked with unsupported nesting of RawValue
+```
 
 ## Traces
 
