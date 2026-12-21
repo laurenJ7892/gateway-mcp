@@ -13,6 +13,7 @@ path = "src/bin/evals.rs"
 
 [dependencies]
 base64 = "0.23.1"
+gateway-client = { path = "../../../client" }
 gateway-core = { path = "../core" }
 getrandom = "0.4.4"
 rmcp = { version = "3.13.0", features = ["server", "transport-io"] }

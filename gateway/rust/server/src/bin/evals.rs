@@ -38,6 +38,7 @@ pub const NAMES: &[&str] = &[
     "tool_description",
     "nesting",
     "client",
+    "loop",
 ];
 
 pub struct Report {
@@ -92,6 +93,7 @@ pub async fn one(name: &str) -> Option<Report> {
         "tool_description" => ("tool_description_eval", tool_description_lines()),
         "nesting" => ("nesting_eval", nesting_lines().await),
         "client" => ("client_eval", client_lines().await),
+        "loop" => ("loop_eval", loop_lines().await),
         _ => return None,
     };
     Some(Report { name: title, lines })
@@ -808,6 +810,77 @@ async fn client_lines() -> Vec<String> {
     vec![client_count_words().await]
 }
 
+async fn loop_lines() -> Vec<String> {
+    vec![loop_stub_count_words().await, loop_max_turns().await]
+}
+
+async fn loop_stub_count_words() -> String {
+    match run_loop_stub().await {
+        Ok(()) => "pass  stub returns The text has 3 words. for 'one two three'".to_string(),
+        Err(reason) => format!("fail  {reason}"),
+    }
+}
+
+async fn run_loop_stub() -> Result<(), String> {
+    let gateway = gateway_bin()?;
+    let prompt = "one two three";
+    let mut stub = gateway_client::CountWordsStub::new(prompt);
+    let answer = timeout(
+        Duration::from_secs(15),
+        gateway_client::run_loop(&gateway, prompt, |messages, tools| {
+            stub.turn(messages, tools)
+        }),
+    )
+    .await
+    .map_err(|_| "loop timed out".to_string())?
+    .map_err(|error| error.to_string())?;
+    if answer != "The text has 3 words." {
+        return Err(format!(
+            "stub returned {answer}, expected The text has 3 words."
+        ));
+    }
+    Ok(())
+}
+
+async fn loop_max_turns() -> String {
+    match run_loop_max_turns().await {
+        Ok(()) => "pass  max_turns stops after 4 turns with count_words still pending".to_string(),
+        Err(reason) => format!("fail  {reason}"),
+    }
+}
+
+async fn run_loop_max_turns() -> Result<(), String> {
+    let gateway = gateway_bin()?;
+    let prompt = "one two three";
+    let mut stub = gateway_client::LoopingCountWordsStub::new(prompt);
+    let outcome = timeout(
+        Duration::from_secs(15),
+        gateway_client::run_loop(&gateway, prompt, |messages, tools| {
+            stub.turn(messages, tools)
+        }),
+    )
+    .await
+    .map_err(|_| "loop timed out".to_string())?;
+    let expected = "Stopped after 4 turns with count_words still pending.";
+    match outcome {
+        Ok(answer) => {
+            return Err(format!("loop returned {answer}, expected {expected}"));
+        }
+        Err(error) if error.to_string() != expected => {
+            return Err(format!("loop returned {error}, expected {expected}"));
+        }
+        Err(_) => {}
+    }
+    if stub.turns() != gateway_client::MAX_TURNS {
+        return Err(format!(
+            "looping stub ran {} turns, expected {}",
+            stub.turns(),
+            gateway_client::MAX_TURNS
+        ));
+    }
+    Ok(())
+}
+
 async fn client_count_words() -> String {
     match run_client_count_words().await {
         Ok(()) => "pass  client returns {\"count\": 3} for 'one two three'".to_string(),
@@ -1020,6 +1093,8 @@ mod tests {
                 "pass  tools/call nested more than 128 levels blocked with recursion limit exceeded",
                 "pass  tools/call RawValue nesting blocked with unsupported nesting of RawValue",
                 "pass  client returns {\"count\": 3} for 'one two three'",
+                "pass  stub returns The text has 3 words. for 'one two three'",
+                "pass  max_turns stops after 4 turns with count_words still pending",
             ]
         );
     }

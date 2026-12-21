@@ -1,4 +1,5 @@
 //! Spawns `gateway` over stdio, lists its tools, and calls `count_words`.
+//! [`run_loop`] runs a stubbed tool-calling loop.
 
 use std::fmt;
 use std::fs::{DirBuilder, OpenOptions};
@@ -14,6 +15,14 @@ use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
 use serde_json::{Map, Value, json};
 use tokio::process::Command;
 
+#[path = "loop.rs"]
+mod tool_loop;
+
+pub use tool_loop::{
+    CountWordsStub, ListedTool, LoopingCountWordsStub, MAX_TURNS, Message, ModelTurn, ToolCall,
+    pending_stop_message, run_loop, run_loop_with_max_turns,
+};
+
 const BUILD_HINT: &str = "cargo build --manifest-path gateway/rust/Cargo.toml --bin gateway";
 const GRANT_ARGUMENT: &str = "_gateway_grant";
 const GRANT_TOKEN: &str = "client";
@@ -24,7 +33,7 @@ pub struct ClientError {
 }
 
 impl ClientError {
-    fn new(message: impl Into<String>) -> Self {
+    pub(crate) fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
         }
@@ -180,6 +189,20 @@ fn write_count_words_grant(path: &Path, text: &str, token: &str) -> Result<(), C
 fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), ClientError> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
+    write_with_options(path, bytes, options)
+}
+
+fn replace_private_file(path: &Path, bytes: &[u8]) -> Result<(), ClientError> {
+    let mut options = OpenOptions::new();
+    options.write(true).truncate(true);
+    write_with_options(path, bytes, options)
+}
+
+fn write_with_options(
+    path: &Path,
+    bytes: &[u8],
+    mut options: OpenOptions,
+) -> Result<(), ClientError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;

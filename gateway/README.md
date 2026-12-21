@@ -109,6 +109,7 @@ cargo run --quiet --manifest-path rust/Cargo.toml --bin evals -- tool_descriptio
 cargo run --quiet --manifest-path rust/Cargo.toml --bin evals -- tool_definition
 cargo run --quiet --manifest-path rust/Cargo.toml --bin evals -- nesting
 cargo run --quiet --manifest-path rust/Cargo.toml --bin evals -- client
+cargo run --quiet --manifest-path rust/Cargo.toml --bin evals -- loop
 ```
 
 ### A passing run
@@ -182,6 +183,13 @@ pass  tools/call RawValue nesting blocked with unsupported nesting of RawValue
 pass  client returns {"count": 3} for 'one two three'
 ```
 
+`loop` prints these lines when every case passes.
+
+```text
+pass  stub returns The text has 3 words. for 'one two three'
+pass  max_turns stops after 4 turns with count_words still pending
+```
+
 ## Traces
 
 Recorded calls are in `traces/`. [First call](traces/first-call.md) records one `count_words` call and three failed calls on 27 October 2026. [Word count response](traces/word-count-response.md) records those calls again on 31 October 2026. [Most common word response](traces/most-common-word-response.md) records one `most_common_word` call and three failed calls on 11 November 2026.
@@ -194,7 +202,7 @@ Recorded calls are in `traces/`. [First call](traces/first-call.md) records one 
 
 [003. Rust server](docs/adr/003-rust-server.md) is accepted. The date is 2026-12-09. That record chooses a Rust server that uses `rmcp` over stdio to learn Rust. `.cursor/run-gateway-mcp.sh` builds and runs that binary. Stdout carries JSON-RPC messages, and logs go to stderr. Telemetry comes after this merge. A skill or an eval for tool description clarity comes after that telemetry.
 
-The client workspace is [client/](../client). `client` spawns `gateway` over stdio, sends `initialize` and `tools/list`, and prints `count_words` and `most_common_word`. When you pass the text to count, `client` calls `count_words` and prints the `WordCount`.
+The client workspace is [client/](../client). `client` spawns `gateway` over stdio, sends `initialize` and `tools/list`, and prints `count_words` and `most_common_word`. When you pass the text to count, `client` calls `count_words` and prints the `WordCount`. The client library has a stubbed tool-calling loop. The stub calls `count_words` once, then returns `The text has N words.` The loop returns an error after 4 turns when the stub has not returned a final answer.
 
 ## Format
 
