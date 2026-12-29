@@ -1,10 +1,13 @@
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gateway_client::{
-    CountWordsStub, LoopingCountWordsStub, MAX_TURNS, Message, pending_stop_message, run_loop,
+    CountWordsStub, LoopingCountWordsStub, MAX_TURNS, Message, Transcript, pending_stop_message,
+    run_loop, run_loop_with,
 };
+use serde_json::Value;
 
 fn build_gateway() -> PathBuf {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../gateway/rust/Cargo.toml");
@@ -69,4 +72,208 @@ async fn turn_cap_stops_a_looping_stub() {
         .filter(|message| matches!(message, Message::Tool { .. }))
         .count();
     assert_eq!(tool_results, MAX_TURNS - 1);
+}
+
+fn scratch_log_dir() -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!(
+        "gateway-client-loop-log-{}-{nanos}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir).expect("log dir");
+    dir
+}
+
+fn read_events(path: &Path) -> Vec<Value> {
+    fs::read_to_string(path)
+        .expect("trace")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("jsonl"))
+        .collect()
+}
+
+#[tokio::test]
+async fn stub_run_writes_a_private_trace_without_the_prompt() {
+    let prompt = "one two three";
+    let dir = scratch_log_dir();
+    let log = Transcript::create(&dir).expect("transcript");
+    let mut stub = CountWordsStub::new(prompt);
+    let answer = tokio::time::timeout(
+        Duration::from_secs(15),
+        run_loop_with(
+            &build_gateway(),
+            prompt,
+            |messages, tools| stub.turn(messages, tools),
+            MAX_TURNS,
+            &log,
+            &mut |_, _| false,
+        ),
+    )
+    .await
+    .expect("loop timed out")
+    .expect("stub loop");
+    let events = read_events(log.path());
+    let raw = fs::read_to_string(log.path()).expect("trace text");
+    let _ = fs::remove_dir_all(&dir);
+
+    assert_eq!(answer, "The text has 3 words.");
+    let names: Vec<&str> = events
+        .iter()
+        .filter_map(|event| event["event"].as_str())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "tools_listed",
+            "user_request",
+            "model_response",
+            "tool_result",
+            "model_response",
+            "final"
+        ]
+    );
+    assert_eq!(events[0]["tools"][0]["name"], "count_words");
+    assert!(events[0].get("prompt").is_none());
+    assert_eq!(events[1]["source"], "user_request");
+    assert_eq!(events[1]["trust"], "trusted");
+    assert!(events[3].get("arguments").is_none());
+    assert!(events[3].get("content").is_none());
+    assert!(events[3].get("structured_content").is_none());
+    assert!(events[3].get("message").is_none());
+    assert_eq!(events[3]["ok"], true);
+    assert_eq!(events[3]["source"], "tool_output");
+    assert_eq!(events[3]["trust"], "untrusted");
+    assert_eq!(events[2]["tool_calls"][0]["name"], "count_words");
+    assert_eq!(events[2]["tool_calls"][0]["source"], "user_request");
+    assert_eq!(events[2]["tool_calls"][0]["trust"], "trusted");
+    assert!(events[2]["tool_calls"][0].get("arguments").is_none());
+    assert!(!raw.contains(prompt));
+    assert_eq!(events[5]["stop"], "final");
+    assert_eq!(events[5]["content"], "The text has 3 words.");
+}
+
+#[tokio::test]
+async fn later_call_from_tool_output_is_labelled_untrusted() {
+    let prompt = "one two three";
+    let dir = scratch_log_dir();
+    let log = Transcript::create(&dir).expect("transcript");
+    let mut stub = gateway_client::ToolOutputCallStub::new(prompt);
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        run_loop_with(
+            &build_gateway(),
+            prompt,
+            |messages, tools| stub.turn(messages, tools),
+            MAX_TURNS,
+            &log,
+            &mut |_, _| false,
+        ),
+    )
+    .await
+    .expect("loop timed out")
+    .expect("stub loop");
+    let events = read_events(log.path());
+    let _ = fs::remove_dir_all(&dir);
+
+    let calls: Vec<&Value> = events
+        .iter()
+        .filter(|event| event["event"] == "model_response")
+        .flat_map(|event| event["tool_calls"].as_array().into_iter().flatten())
+        .collect();
+    assert_eq!(calls[0]["source"], "user_request");
+    assert_eq!(calls[0]["trust"], "trusted");
+    assert_eq!(calls[1]["source"], "tool_output");
+    assert_eq!(calls[1]["trust"], "untrusted");
+}
+
+#[tokio::test]
+async fn declined_approval_stops_before_another_reply() {
+    let prompt = "one two one";
+    let dir = scratch_log_dir();
+    let log = Transcript::create(&dir).expect("transcript");
+    let mut stub = gateway_client::MostCommonWordStub::new(prompt);
+    let mut asked = 0;
+    let error = tokio::time::timeout(
+        Duration::from_secs(15),
+        run_loop_with(
+            &build_gateway(),
+            prompt,
+            |messages, tools| stub.turn(messages, tools),
+            MAX_TURNS,
+            &log,
+            &mut |name, _| {
+                asked += 1;
+                assert_eq!(name, "most_common_word");
+                false
+            },
+        ),
+    )
+    .await
+    .expect("loop timed out")
+    .expect_err("declined approval");
+    let events = read_events(log.path());
+    let _ = fs::remove_dir_all(&dir);
+
+    assert_eq!(asked, 1);
+    assert_eq!(error.to_string(), "Declined most_common_word.");
+    let approval = events
+        .iter()
+        .find(|event| event["event"] == "approval")
+        .expect("approval");
+    assert_eq!(approval["allowed"], false);
+    assert_eq!(approval["name"], "most_common_word");
+    let results: Vec<&Value> = events
+        .iter()
+        .filter(|event| event["event"] == "tool_result")
+        .collect();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["code"], -32005);
+    let final_event = events.last().expect("final");
+    assert_eq!(final_event["stop"], "error");
+    assert_eq!(final_event["message"], "Declined most_common_word.");
+}
+
+#[tokio::test]
+async fn approved_call_is_retried_once_and_stops_on_a_second_refusal() {
+    let prompt = "one two one";
+    let dir = scratch_log_dir();
+    let log = Transcript::create(&dir).expect("transcript");
+    let mut stub = gateway_client::MostCommonWordStub::new(prompt);
+    let mut asked = 0;
+    let error = tokio::time::timeout(
+        Duration::from_secs(15),
+        run_loop_with(
+            &build_gateway(),
+            prompt,
+            |messages, tools| stub.turn(messages, tools),
+            MAX_TURNS,
+            &log,
+            &mut |_, _| {
+                asked += 1;
+                true
+            },
+        ),
+    )
+    .await
+    .expect("loop timed out")
+    .expect_err("second approval refusal");
+    let events = read_events(log.path());
+    let _ = fs::remove_dir_all(&dir);
+
+    assert_eq!(asked, 1);
+    assert_eq!(error.to_string(), "most_common_word needs human approval.");
+    let approval = events
+        .iter()
+        .find(|event| event["event"] == "approval")
+        .expect("approval");
+    assert_eq!(approval["allowed"], true);
+    let results: Vec<&Value> = events
+        .iter()
+        .filter(|event| event["event"] == "tool_result")
+        .collect();
+    assert_eq!(results.len(), 2);
+    assert!(results.iter().all(|result| result["code"] == -32005));
 }

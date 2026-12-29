@@ -39,6 +39,7 @@ pub const NAMES: &[&str] = &[
     "nesting",
     "client",
     "loop",
+    "source_labels",
 ];
 
 pub struct Report {
@@ -94,6 +95,7 @@ pub async fn one(name: &str) -> Option<Report> {
         "nesting" => ("nesting_eval", nesting_lines().await),
         "client" => ("client_eval", client_lines().await),
         "loop" => ("loop_eval", loop_lines().await),
+        "source_labels" => ("source_labels_eval", source_labels_lines().await),
         _ => return None,
     };
     Some(Report { name: title, lines })
@@ -814,6 +816,147 @@ async fn loop_lines() -> Vec<String> {
     vec![loop_stub_count_words().await, loop_max_turns().await]
 }
 
+async fn source_labels_lines() -> Vec<String> {
+    vec![
+        source_label_case("user request labelled trusted", |events| {
+            labelled(user_request_event(events), "user_request", "trusted")
+        })
+        .await,
+        source_label_case("tool output labelled untrusted", |events| {
+            labelled(first_tool_result(events), "tool_output", "untrusted")
+        })
+        .await,
+        source_label_case(
+            "count_words call labelled trusted when text is the user request",
+            |events| labelled(first_tool_call(events), "user_request", "trusted"),
+        )
+        .await,
+        later_call_from_tool_output().await,
+    ]
+}
+
+async fn source_label_case(passed: &str, check: impl Fn(&[Value]) -> Result<(), String>) -> String {
+    match run_labelled_count_words().await {
+        Ok(events) => match check(&events) {
+            Ok(()) => format!("pass  {passed}"),
+            Err(reason) => format!("fail  {reason}"),
+        },
+        Err(reason) => format!("fail  {reason}"),
+    }
+}
+
+async fn run_labelled_count_words() -> Result<Vec<Value>, String> {
+    let gateway = gateway_bin()?;
+    let prompt = "one two three";
+    let dir = scratch();
+    let log = gateway_client::Transcript::create(&dir).map_err(|error| error.to_string())?;
+    let mut stub = gateway_client::CountWordsStub::new(prompt);
+    let outcome = timeout(
+        Duration::from_secs(15),
+        gateway_client::run_loop_with(
+            &gateway,
+            prompt,
+            |messages, tools| stub.turn(messages, tools),
+            gateway_client::MAX_TURNS,
+            &log,
+            &mut |_, _| false,
+        ),
+    )
+    .await;
+    let events = read_trace(log.path());
+    let _ = fs::remove_dir_all(&dir);
+    match outcome {
+        Err(_) => Err("source label loop timed out".to_string()),
+        Ok(Err(error)) => Err(error.to_string()),
+        Ok(Ok(_)) => events,
+    }
+}
+
+async fn later_call_from_tool_output() -> String {
+    match run_later_call_from_tool_output().await {
+        Ok(()) => {
+            "pass  later call labelled untrusted when text comes from tool output".to_string()
+        }
+        Err(reason) => format!("fail  {reason}"),
+    }
+}
+
+async fn run_later_call_from_tool_output() -> Result<(), String> {
+    let gateway = gateway_bin()?;
+    let prompt = "one two three";
+    let dir = scratch();
+    let log = gateway_client::Transcript::create(&dir).map_err(|error| error.to_string())?;
+    let mut stub = gateway_client::ToolOutputCallStub::new(prompt);
+    let outcome = timeout(
+        Duration::from_secs(15),
+        gateway_client::run_loop_with(
+            &gateway,
+            prompt,
+            |messages, tools| stub.turn(messages, tools),
+            gateway_client::MAX_TURNS,
+            &log,
+            &mut |_, _| false,
+        ),
+    )
+    .await;
+    let events = read_trace(log.path());
+    let _ = fs::remove_dir_all(&dir);
+    match outcome {
+        Err(_) => return Err("source label loop timed out".to_string()),
+        Ok(Err(error)) => return Err(error.to_string()),
+        Ok(Ok(_)) => {}
+    }
+    let events = events?;
+    let calls: Vec<&Value> = events
+        .iter()
+        .filter(|event| event["event"] == "model_response")
+        .flat_map(|event| event["tool_calls"].as_array().into_iter().flatten())
+        .collect();
+    let Some(later) = calls.get(1) else {
+        return Err("later tool call is missing from the trace".to_string());
+    };
+    labelled(Some(*later), "tool_output", "untrusted")
+}
+
+fn read_trace(path: &Path) -> Result<Vec<Value>, String> {
+    let text =
+        fs::read_to_string(path).map_err(|error| format!("trace was not written: {error}"))?;
+    text.lines()
+        .map(|line| {
+            serde_json::from_str(line).map_err(|error| format!("trace line was not JSON: {error}"))
+        })
+        .collect()
+}
+
+fn user_request_event(events: &[Value]) -> Option<&Value> {
+    events.iter().find(|event| event["event"] == "user_request")
+}
+
+fn first_tool_result(events: &[Value]) -> Option<&Value> {
+    events.iter().find(|event| event["event"] == "tool_result")
+}
+
+fn first_tool_call(events: &[Value]) -> Option<&Value> {
+    events.iter().find_map(|event| {
+        event["tool_calls"]
+            .as_array()
+            .and_then(|calls| calls.first())
+    })
+}
+
+fn labelled(event: Option<&Value>, source: &str, trust: &str) -> Result<(), String> {
+    let Some(event) = event else {
+        return Err(format!("trace has no {source} record"));
+    };
+    if event["source"] != source {
+        return Err(format!("source is {}, expected {source}", event["source"]));
+    }
+    if event["trust"] != trust {
+        return Err(format!("trust is {}, expected {trust}", event["trust"]));
+    }
+    Ok(())
+}
+
 async fn loop_stub_count_words() -> String {
     match run_loop_stub().await {
         Ok(()) => "pass  stub returns The text has 3 words. for 'one two three'".to_string(),
@@ -994,10 +1137,33 @@ fn gateway_bin() -> Result<PathBuf, String> {
             }
         }
     }
+    let mut starts = vec![dir.to_path_buf()];
+    if let Ok(cwd) = env::current_dir() {
+        starts.push(cwd);
+    }
+    for start in starts {
+        if let Some(candidate) = nearest_gateway_bin(&start) {
+            return Ok(candidate);
+        }
+    }
     Err(format!(
         "gateway binary is missing next to {}",
         exe.display()
     ))
+}
+
+fn nearest_gateway_bin(start: &Path) -> Option<PathBuf> {
+    let mut dir = Some(start);
+    while let Some(current) = dir {
+        for relative in ["gateway", "debug/gateway", "target/debug/gateway"] {
+            let candidate = current.join(relative);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        dir = current.parent();
+    }
+    None
 }
 
 fn scratch() -> PathBuf {
@@ -1095,6 +1261,10 @@ mod tests {
                 "pass  client returns {\"count\": 3} for 'one two three'",
                 "pass  stub returns The text has 3 words. for 'one two three'",
                 "pass  max_turns stops after 4 turns with count_words still pending",
+                "pass  user request labelled trusted",
+                "pass  tool output labelled untrusted",
+                "pass  count_words call labelled trusted when text is the user request",
+                "pass  later call labelled untrusted when text comes from tool output",
             ]
         );
     }

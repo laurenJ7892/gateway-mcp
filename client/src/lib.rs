@@ -15,12 +15,15 @@ use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
 use serde_json::{Map, Value, json};
 use tokio::process::Command;
 
+mod log;
 #[path = "loop.rs"]
 mod tool_loop;
 
+pub use log::{Transcript, log_directory};
 pub use tool_loop::{
-    CountWordsStub, ListedTool, LoopingCountWordsStub, MAX_TURNS, Message, ModelTurn, ToolCall,
-    pending_stop_message, run_loop, run_loop_with_max_turns,
+    Approve, CountWordsStub, ListedTool, LoopingCountWordsStub, MAX_TURNS, Message, ModelTurn,
+    MostCommonWordStub, NEEDS_APPROVAL_CODE, ToolCall, ToolOutputCallStub, confirm_approval,
+    pending_stop_message, run_loop, run_loop_with, run_loop_with_max_turns,
 };
 
 const BUILD_HINT: &str = "cargo build --manifest-path gateway/rust/Cargo.toml --bin gateway";
