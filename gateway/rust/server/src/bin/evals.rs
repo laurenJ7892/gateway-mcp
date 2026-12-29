@@ -903,8 +903,10 @@ async fn run_later_call_from_tool_output() -> Result<(), String> {
     let _ = fs::remove_dir_all(&dir);
     match outcome {
         Err(_) => return Err("source label loop timed out".to_string()),
-        Ok(Err(error)) => return Err(error.to_string()),
-        Ok(Ok(_)) => {}
+        Ok(Err(error)) if !error.message().contains("not in the user request") => {
+            return Err(error.to_string());
+        }
+        Ok(Err(_)) | Ok(Ok(_)) => {}
     }
     let events = events?;
     let calls: Vec<&Value> = events
@@ -1009,7 +1011,7 @@ async fn run_loop_max_turns() -> Result<(), String> {
         Ok(answer) => {
             return Err(format!("loop returned {answer}, expected {expected}"));
         }
-        Err(error) if error.to_string() != expected => {
+        Err(error) if error.message() != expected => {
             return Err(format!("loop returned {error}, expected {expected}"));
         }
         Err(_) => {}
@@ -1033,91 +1035,21 @@ async fn client_count_words() -> String {
 
 async fn run_client_count_words() -> Result<(), String> {
     let gateway = gateway_bin()?;
-    let client = build_client()?;
-    let child = Command::new(&client)
-        .arg("one two three")
-        .env("GATEWAY_BIN", &gateway)
-        .env_remove("GATEWAY_TOOL_DELAY_MS")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|error| format!("client did not start: {error}"))?;
-    let output = timeout(Duration::from_secs(15), child.wait_with_output())
-        .await
-        .map_err(|_| "client timed out".to_string())?
-        .map_err(|error| format!("client wait failed: {error}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
-            "client exited {}: {}",
-            output.status,
-            stderr.trim()
-        ));
-    }
-    let stdout = String::from_utf8(output.stdout)
-        .map_err(|error| format!("client stdout was not UTF-8: {error}"))?;
-    let value: Value = serde_json::from_str(stdout.trim())
-        .map_err(|error| format!("client stdout was not JSON ({error}): {stdout}"))?;
+    let result = timeout(
+        Duration::from_secs(15),
+        gateway_client::count_words(&gateway, "one two three"),
+    )
+    .await
+    .map_err(|_| "client timed out".to_string())?
+    .map_err(|error| error.to_string())?;
+    let value: Value = serde_json::from_str(&result)
+        .map_err(|error| format!("client result was not JSON ({error}): {result}"))?;
     if value != json!({"count": 3}) {
         return Err(format!(
             "client returned {value}, expected {{\"count\": 3}}"
         ));
     }
     Ok(())
-}
-
-fn build_client() -> Result<PathBuf, String> {
-    let manifest = client_manifest()?;
-    let status = std::process::Command::new("cargo")
-        .args(["build", "--bin", "client", "--manifest-path"])
-        .arg(&manifest)
-        .env_remove("CARGO_TARGET_DIR")
-        .status()
-        .map_err(|error| format!("cargo build client failed: {error}"))?;
-    if !status.success() {
-        return Err("client build failed".to_string());
-    }
-    let root = manifest
-        .parent()
-        .ok_or_else(|| "client manifest has no directory".to_string())?;
-    let binary = root.join("target/debug/client");
-    if binary.is_file() {
-        Ok(binary)
-    } else {
-        Err(format!("client binary is missing at {}", binary.display()))
-    }
-}
-
-fn client_manifest() -> Result<PathBuf, String> {
-    let mut starts = Vec::new();
-    if let Ok(dir) = env::current_dir() {
-        starts.push(dir);
-    }
-    if let Ok(exe) = env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            starts.push(dir.to_path_buf());
-        }
-    }
-    starts.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")));
-    for start in starts {
-        if let Some(path) = nearest_client_manifest(&start) {
-            return Ok(path);
-        }
-    }
-    Err("client/Cargo.toml is missing".to_string())
-}
-
-fn nearest_client_manifest(start: &Path) -> Option<PathBuf> {
-    let mut dir = Some(start);
-    while let Some(current) = dir {
-        let candidate = current.join("client/Cargo.toml");
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        dir = current.parent();
-    }
-    None
 }
 
 fn gateway_bin() -> Result<PathBuf, String> {

@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 
 use crate::ClientError;
+use crate::errors::{FailureKind, ToolFields, failure_kind};
 use crate::tool_loop::{ListedTool, ToolCall};
 
 /// The `logs` directory next to this crate's `Cargo.toml`.
@@ -33,7 +34,7 @@ pub fn log_directory() -> Result<PathBuf, ClientError> {
             return Ok(root.join("logs"));
         }
     }
-    Err(ClientError::new("Could not find the client project."))
+    Err(ClientError::log("Could not find the client project."))
 }
 
 fn nearest_client_root(start: &Path) -> Option<PathBuf> {
@@ -67,12 +68,12 @@ impl Transcript {
     /// The directory mode is `0700`. The file mode is `0600`.
     pub fn create(directory: &Path) -> Result<Self, ClientError> {
         fs::create_dir_all(directory)
-            .map_err(|error| ClientError::new(format!("Could not write the log: {error}")))?;
+            .map_err(|error| ClientError::log(format!("Could not write the log: {error}")))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(directory, fs::Permissions::from_mode(0o700))
-                .map_err(|error| ClientError::new(format!("Could not write the log: {error}")))?;
+                .map_err(|error| ClientError::log(format!("Could not write the log: {error}")))?;
         }
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let nanos = SystemTime::now()
@@ -93,12 +94,12 @@ impl Transcript {
         }
         options
             .open(&path)
-            .map_err(|error| ClientError::new(format!("Could not write the log: {error}")))?;
+            .map_err(|error| ClientError::log(format!("Could not write the log: {error}")))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
-                .map_err(|error| ClientError::new(format!("Could not write the log: {error}")))?;
+                .map_err(|error| ClientError::log(format!("Could not write the log: {error}")))?;
         }
         Ok(Self { path })
     }
@@ -115,7 +116,12 @@ impl Transcript {
         }))
     }
 
-    pub fn tools_listed(&self, tools: &[ListedTool]) -> Result<(), ClientError> {
+    pub fn tools_listed(
+        &self,
+        tools: &[ListedTool],
+        model: &str,
+        instructions: &str,
+    ) -> Result<(), ClientError> {
         let records: Vec<Value> = tools
             .iter()
             .map(|tool| {
@@ -128,8 +134,8 @@ impl Transcript {
             .collect();
         self.write(json!({
             "event": "tools_listed",
-            "model": "stub",
-            "instructions": "",
+            "model": model,
+            "instructions": instructions,
             "tools": records,
         }))
     }
@@ -146,12 +152,16 @@ impl Transcript {
             .iter()
             .map(|call| {
                 let (source, trust) = call_label(prompt, call, prior_outputs);
-                json!({
+                let mut record = json!({
                     "id": call.id,
                     "name": call.name,
                     "source": source,
                     "trust": trust,
-                })
+                });
+                if let Some(error) = &call.error {
+                    record["error"] = json!(error);
+                }
+                record
             })
             .collect();
         self.write(json!({
@@ -166,19 +176,24 @@ impl Transcript {
         &self,
         round_index: usize,
         name: &str,
-        ok: bool,
-        code: Option<i32>,
+        fields: &ToolFields,
     ) -> Result<(), ClientError> {
         let mut record = json!({
             "event": "tool_result",
             "round": round_index,
             "name": name,
-            "ok": ok,
+            "ok": fields.ok,
             "source": "tool_output",
             "trust": "untrusted",
         });
-        if let Some(code) = code {
+        if let Some(code) = fields.code {
             record["code"] = json!(code);
+        }
+        if fields.retried {
+            record["retried"] = json!(true);
+        }
+        if let Some(kind) = failure_kind(fields) {
+            record["kind"] = json!(kind_name(kind));
         }
         self.write(record)
     }
@@ -205,25 +220,30 @@ impl Transcript {
         }))
     }
 
-    pub fn final_error(&self, message: &str) -> Result<(), ClientError> {
+    pub fn final_error(&self, error: &ClientError) -> Result<(), ClientError> {
         self.write(json!({
             "event": "final",
             "stop": "error",
-            "message": message,
+            "source": error.source().as_str(),
+            "message": error.message(),
         }))
     }
 
     fn write(&self, record: Value) -> Result<(), ClientError> {
         let mut line = serde_json::to_string(&record)
-            .map_err(|error| ClientError::new(format!("Could not write the log: {error}")))?;
+            .map_err(|error| ClientError::log(format!("Could not write the log: {error}")))?;
         line.push('\n');
         let mut file = OpenOptions::new()
             .append(true)
             .open(&self.path)
-            .map_err(|error| ClientError::new(format!("Could not write the log: {error}")))?;
+            .map_err(|error| ClientError::log(format!("Could not write the log: {error}")))?;
         file.write_all(line.as_bytes())
-            .map_err(|error| ClientError::new(format!("Could not write the log: {error}")))
+            .map_err(|error| ClientError::log(format!("Could not write the log: {error}")))
     }
+}
+
+fn kind_name(kind: FailureKind) -> &'static str {
+    kind.as_str()
 }
 
 fn call_label(

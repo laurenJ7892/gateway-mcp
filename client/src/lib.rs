@@ -1,7 +1,6 @@
 //! Spawns `gateway` over stdio, lists its tools, and calls `count_words`.
-//! [`run_loop`] runs a stubbed tool-calling loop.
+//! [`run_loop`] runs a stubbed tool-calling loop. [`run_prompt`] asks the live model.
 
-use std::fmt;
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -15,41 +14,27 @@ use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
 use serde_json::{Map, Value, json};
 use tokio::process::Command;
 
+mod config;
+mod errors;
 mod log;
+mod model;
+mod retry;
 #[path = "loop.rs"]
 mod tool_loop;
 
+pub use config::{Config, load_env, read_config};
+pub use errors::{ClientError, FailureKind, Source, failure_kind, needs_approval};
 pub use log::{Transcript, log_directory};
+pub use model::{LiveModel, MODEL, SYSTEM, XAI_BASE_URL, function_tools};
 pub use tool_loop::{
     Approve, CountWordsStub, ListedTool, LoopingCountWordsStub, MAX_TURNS, Message, ModelTurn,
     MostCommonWordStub, NEEDS_APPROVAL_CODE, ToolCall, ToolOutputCallStub, confirm_approval,
-    pending_stop_message, run_loop, run_loop_with, run_loop_with_max_turns,
+    pending_stop_message, run_loop, run_loop_with, run_loop_with_max_turns, run_prompt,
 };
 
 const BUILD_HINT: &str = "cargo build --manifest-path gateway/rust/Cargo.toml --bin gateway";
 const GRANT_ARGUMENT: &str = "_gateway_grant";
 const GRANT_TOKEN: &str = "client";
-
-#[derive(Debug)]
-pub struct ClientError {
-    message: String,
-}
-
-impl ClientError {
-    pub(crate) fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-        }
-    }
-}
-
-impl fmt::Display for ClientError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for ClientError {}
 
 /// `explicit`, then `GATEWAY_BIN`, then `target/debug/gateway`, then `target/release/gateway`.
 pub fn gateway_binary(explicit: Option<String>) -> Result<PathBuf, ClientError> {
@@ -62,7 +47,7 @@ pub fn gateway_binary(explicit: Option<String>) -> Result<PathBuf, ClientError> 
         }
     }
     let start = std::env::current_dir().map_err(|error| {
-        ClientError::new(format!("Reading the current directory failed: {error}"))
+        ClientError::gateway(format!("Reading the current directory failed: {error}"))
     })?;
     let Some(manifest) = find_gateway_manifest(&start) else {
         return Err(missing_binary(None));
@@ -90,7 +75,7 @@ pub async fn list_tool_names(gateway: &Path) -> Result<Vec<String>, ClientError>
         Ok(listed) => listed,
         Err(error) => {
             let _ = running.cancel().await;
-            return Err(ClientError::new(format!("tools/list failed: {error}")));
+            return Err(ClientError::gateway(format!("tools/list failed: {error}")));
         }
     };
     let names = listed
@@ -120,20 +105,20 @@ pub async fn count_words(gateway: &Path, text: &str) -> Result<String, ClientErr
         Ok(result) => result,
         Err(error) => {
             let _ = running.cancel().await;
-            return Err(ClientError::new(format!("tools/call failed: {error}")));
+            return Err(ClientError::gateway(format!("tools/call failed: {error}")));
         }
     };
     stop(running).await?;
     if result.is_error == Some(true) {
-        return Err(ClientError::new(content_text(&result.content)));
+        return Err(ClientError::gateway(content_text(&result.content)));
     }
     let Some(structured) = result.structured_content else {
-        return Err(ClientError::new(
+        return Err(ClientError::gateway(
             "count_words returned no structured_content.",
         ));
     };
     serde_json::to_string(&structured)
-        .map_err(|error| ClientError::new(format!("Encoding the word count failed: {error}")))
+        .map_err(|error| ClientError::gateway(format!("Encoding the word count failed: {error}")))
 }
 
 async fn connect(
@@ -143,7 +128,9 @@ async fn connect(
     let transport = TokioChildProcess::new(Command::new(gateway).configure(|command| {
         command.env("GATEWAY_USER_REQUEST_FILE", request_file);
     }))
-    .map_err(|error| ClientError::new(format!("Starting {} failed: {error}", gateway.display())))?;
+    .map_err(|error| {
+        ClientError::gateway(format!("Starting {} failed: {error}", gateway.display()))
+    })?;
     let config = ClientConfig::new(
         ClientCapabilities::default(),
         Implementation::new("gateway-client", "0.1.0"),
@@ -151,14 +138,14 @@ async fn connect(
     config
         .serve(transport)
         .await
-        .map_err(|error| ClientError::new(format!("initialize failed: {error}")))
+        .map_err(|error| ClientError::gateway(format!("initialize failed: {error}")))
 }
 
 async fn stop(running: RunningService<RoleClient, ClientConfig>) -> Result<(), ClientError> {
     running
         .cancel()
         .await
-        .map_err(|error| ClientError::new(format!("Stopping the gateway failed: {error}")))?;
+        .map_err(|error| ClientError::gateway(format!("Stopping the gateway failed: {error}")))?;
     Ok(())
 }
 
@@ -211,11 +198,12 @@ fn write_with_options(
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
-    let mut file = options
-        .open(path)
-        .map_err(|error| ClientError::new(format!("Writing {} failed: {error}", path.display())))?;
-    file.write_all(bytes)
-        .map_err(|error| ClientError::new(format!("Writing {} failed: {error}", path.display())))?;
+    let mut file = options.open(path).map_err(|error| {
+        ClientError::gateway(format!("Writing {} failed: {error}", path.display()))
+    })?;
+    file.write_all(bytes).map_err(|error| {
+        ClientError::gateway(format!("Writing {} failed: {error}", path.display()))
+    })?;
     Ok(())
 }
 
@@ -230,7 +218,7 @@ fn require_file(path: PathBuf) -> Result<PathBuf, ClientError> {
     if path.is_file() {
         Ok(path)
     } else {
-        Err(ClientError::new(format!(
+        Err(ClientError::gateway(format!(
             "{} is not a file. Build it with `{BUILD_HINT}`.",
             path.display()
         )))
@@ -245,7 +233,7 @@ fn missing_binary(manifest: Option<&Path>) -> ClientError {
         ),
         None => BUILD_HINT.to_string(),
     };
-    ClientError::new(format!(
+    ClientError::gateway(format!(
         "The gateway binary is missing. Build it with `{command}`."
     ))
 }
@@ -287,7 +275,7 @@ impl TempRequest {
             builder.mode(0o700);
         }
         builder.create(&dir).map_err(|error| {
-            ClientError::new(format!("Creating {} failed: {error}", dir.display()))
+            ClientError::gateway(format!("Creating {} failed: {error}", dir.display()))
         })?;
         Ok(Self {
             file: dir.join("user-request"),

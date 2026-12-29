@@ -60,11 +60,10 @@ async fn turn_cap_stops_a_looping_stub() {
         id: "call-4".to_string(),
         name: "count_words".to_string(),
         arguments: serde_json::Map::new(),
+        raw_arguments: "{}".to_string(),
+        error: None,
     };
-    assert_eq!(
-        error.to_string(),
-        pending_stop_message(MAX_TURNS, &[pending])
-    );
+    assert_eq!(error.message(), pending_stop_message(MAX_TURNS, &[pending]));
     assert_eq!(stub.turns(), MAX_TURNS);
     let last = stub.seen().last().expect("last model turn");
     let tool_results = last
@@ -161,7 +160,7 @@ async fn later_call_from_tool_output_is_labelled_untrusted() {
     let dir = scratch_log_dir();
     let log = Transcript::create(&dir).expect("transcript");
     let mut stub = gateway_client::ToolOutputCallStub::new(prompt);
-    tokio::time::timeout(
+    let outcome = tokio::time::timeout(
         Duration::from_secs(15),
         run_loop_with(
             &build_gateway(),
@@ -173,11 +172,16 @@ async fn later_call_from_tool_output_is_labelled_untrusted() {
         ),
     )
     .await
-    .expect("loop timed out")
-    .expect("stub loop");
+    .expect("loop timed out");
     let events = read_events(log.path());
     let _ = fs::remove_dir_all(&dir);
 
+    if let Err(error) = &outcome {
+        assert!(
+            error.message().contains("not in the user request"),
+            "later call should stop on grounding, got {error}"
+        );
+    }
     let calls: Vec<&Value> = events
         .iter()
         .filter(|event| event["event"] == "model_response")
@@ -218,7 +222,8 @@ async fn declined_approval_stops_before_another_reply() {
     let _ = fs::remove_dir_all(&dir);
 
     assert_eq!(asked, 1);
-    assert_eq!(error.to_string(), "Declined most_common_word.");
+    assert_eq!(error.message(), "Declined most_common_word.");
+    assert_eq!(error.to_string(), "loop: Declined most_common_word.");
     let approval = events
         .iter()
         .find(|event| event["event"] == "approval")
@@ -234,6 +239,7 @@ async fn declined_approval_stops_before_another_reply() {
     let final_event = events.last().expect("final");
     assert_eq!(final_event["stop"], "error");
     assert_eq!(final_event["message"], "Declined most_common_word.");
+    assert_eq!(final_event["source"], "loop");
 }
 
 #[tokio::test]
@@ -264,7 +270,11 @@ async fn approved_call_is_retried_once_and_stops_on_a_second_refusal() {
     let _ = fs::remove_dir_all(&dir);
 
     assert_eq!(asked, 1);
-    assert_eq!(error.to_string(), "most_common_word needs human approval.");
+    assert_eq!(error.message(), "most_common_word needs human approval.");
+    assert_eq!(
+        error.to_string(),
+        "gateway: most_common_word needs human approval."
+    );
     let approval = events
         .iter()
         .find(|event| event["event"] == "approval")
@@ -276,4 +286,64 @@ async fn approved_call_is_retried_once_and_stops_on_a_second_refusal() {
         .collect();
     assert_eq!(results.len(), 2);
     assert!(results.iter().all(|result| result["code"] == -32005));
+}
+
+struct InvalidArgsStub {
+    turn: usize,
+}
+
+impl InvalidArgsStub {
+    fn turn(
+        &mut self,
+        _messages: &[Message],
+        _tools: &[gateway_client::ListedTool],
+    ) -> Result<gateway_client::ModelTurn, gateway_client::ClientError> {
+        self.turn += 1;
+        if self.turn == 1 {
+            return Ok(gateway_client::ModelTurn::Calls(vec![
+                gateway_client::ToolCall {
+                    id: "call-1".to_string(),
+                    name: "count_words".to_string(),
+                    arguments: serde_json::Map::new(),
+                    raw_arguments: "not-json".to_string(),
+                    error: Some("Tool arguments are not valid JSON: .".to_string()),
+                },
+            ]));
+        }
+        Ok(gateway_client::ModelTurn::Final(
+            "The arguments were not valid.".to_string(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn invalid_arguments_skip_the_gateway() {
+    let prompt = "count";
+    let dir = scratch_log_dir();
+    let log = Transcript::create(&dir).expect("transcript");
+    let mut stub = InvalidArgsStub { turn: 0 };
+    let answer = tokio::time::timeout(
+        Duration::from_secs(15),
+        run_loop_with(
+            &build_gateway(),
+            prompt,
+            |messages, tools| stub.turn(messages, tools),
+            MAX_TURNS,
+            &log,
+            &mut |_, _| false,
+        ),
+    )
+    .await
+    .expect("loop timed out")
+    .expect("invalid arguments");
+    let events = read_events(log.path());
+    let _ = fs::remove_dir_all(&dir);
+
+    assert_eq!(answer, "The arguments were not valid.");
+    let result = events
+        .iter()
+        .find(|event| event["event"] == "tool_result")
+        .expect("tool_result");
+    assert_eq!(result["kind"], "arguments");
+    assert!(result.get("message").is_none());
 }

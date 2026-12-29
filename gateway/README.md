@@ -35,16 +35,22 @@ cargo run --quiet --manifest-path ../client/Cargo.toml
 
 `client` spawns `gateway` over stdio, sends `initialize` and `tools/list`, and prints `count_words` and `most_common_word`. The client workspace is [client/](../client).
 
-## Call count_words
+## Ask the model
+
+Put `XAI_API_KEY` in `client/.env`. `client` loads that `.env` from the client project. It sets a variable only when that variable is unset. Accept `count_words` and `most_common_word` before you run a prompt. If a tool has no pin, the gateway refuses the call with `tool_not_pinned`.
 
 Run these commands in this directory.
 
 ```bash
 cargo build --manifest-path rust/Cargo.toml --bin gateway
-cargo run --quiet --manifest-path ../client/Cargo.toml -- "one two three"
+cargo run --quiet --manifest-path ../client/Cargo.toml -- "How many words are in 'one two three'?"
 ```
 
-`client` writes a grant whose prompt is that text. It sends `tools/call` for `count_words` and prints the `WordCount`. For `one two three` it prints `{"count":3}`.
+`client` takes one prompt. That command prints the answer on stdout and the log path on stderr. The log is a JSONL file in [client/logs](../client/logs). Each reply from the model is one try. The client stops after 4 tries. Set `TRIES` in `client/.env` to an integer from 1 to 4. A missing `XAI_API_KEY` prints `model: Set XAI_API_KEY.` and exits with status code 1.
+
+A tool failure has a `kind` on its `tool_result` line. A `transient` failure is a timeout or `Too many calls are already running.` The client calls that tool once more. The model does not see the first failure. A second failure of that kind ends the run. An `arguments` failure is invalid JSON, JSON-RPC `-32602`, or a tool result with `is_error`. The client sends that result to the model, and the model can call again. A second `arguments` failure ends the run. A `policy` failure is a pin refusal, read-only code `-32006`, grounding code `-32007`, or approval code `-32005`. The client does not retry a policy failure on its own. A pin refusal, a read-only refusal, or a grounding refusal ends the run.
+
+Client tests and evals still use stubs. They do not call the live model.
 
 ## Accept a tool definition
 
@@ -79,7 +85,7 @@ The command tests the server and the grant file the hooks write. The evals are i
 cargo test --manifest-path ../client/Cargo.toml
 ```
 
-The command tests the client loop, the JSONL trace, and the approval stop.
+The command tests the client loop, the JSONL trace, the approval stop, retry classification, and the prompt CLI.
 
 ## Rules
 
@@ -210,11 +216,11 @@ pass  later call labelled untrusted when text comes from tool output
 
 Recorded calls are in `traces/`. [First call](traces/first-call.md) records one `count_words` call and three failed calls on 27 October 2026. [Word count response](traces/word-count-response.md) records those calls again on 31 October 2026. [Most common word response](traces/most-common-word-response.md) records one `most_common_word` call and three failed calls on 11 November 2026.
 
-The client loop writes one JSONL file per run in [client/logs](../client/logs). The directory mode is `0700`. The file mode is `0600`. Each line is one JSON object. The `event` field is `tools_listed`, `user_request`, `model_response`, `tool_result`, `approval`, or `final`. The file has no prompt and no tool arguments. A `tool_result` line records the tool name, `ok`, and `code`. It has no `content`, no `message`, and no `structured_content`.
+The client loop writes one JSONL file per run in [client/logs](../client/logs). The directory mode is `0700`. The file mode is `0600`. Each line is one JSON object. The `event` field is `tools_listed`, `user_request`, `model_response`, `tool_result`, `approval`, or `final`. The file has no prompt and no tool arguments. A `tool_result` line records the tool name, `ok`, `code`, and `kind`. It has no `content`, no `message`, and no `structured_content`.
 
 `user_request` is labelled `source: user_request` and `trust: trusted`. A tool call whose `text` equals the user request is labelled the same way. A tool result is labelled `source: tool_output` and `trust: untrusted`. A later tool call whose `text` comes from that result is labelled `source: tool_output` and `trust: untrusted`.
 
-When `most_common_word` returns `-32005`, the loop asks once. `y` or `yes` retries that call once. `n`, `no`, and an end of file stop the run with `Declined most_common_word.` Client approval is not `ApprovalGate`. `ApprovalGate` still refuses `most_common_word`.
+When `most_common_word` returns `-32005`, the loop asks once. `y` or `yes` retries that call once. `n`, `no`, and an end of file stop the run with `Declined most_common_word.` Client approval is not `ApprovalGate`. `ApprovalGate` still refuses `most_common_word`. A pin refusal, a read-only refusal, or a grounding refusal stops the run.
 
 ## Decisions
 
@@ -224,7 +230,7 @@ When `most_common_word` returns `-32005`, the loop asks once. `y` or `yes` retri
 
 [003. Rust server](docs/adr/003-rust-server.md) is accepted. The date is 2026-12-09. That record chooses a Rust server that uses `rmcp` over stdio to learn Rust. `.cursor/run-gateway-mcp.sh` builds and runs that binary. Stdout carries JSON-RPC messages, and logs go to stderr. Telemetry comes after this merge. A skill or an eval for tool description clarity comes after that telemetry.
 
-The client workspace is [client/](../client). `client` spawns `gateway` over stdio, sends `initialize` and `tools/list`, and prints `count_words` and `most_common_word`. When you pass the text to count, `client` calls `count_words` and prints the `WordCount`. The client library has a stubbed tool-calling loop. The stub calls `count_words` once, then returns `The text has N words.` The loop returns an error after 4 turns when the stub has not returned a final answer. The loop writes a JSONL trace and stops for approval as described in [Traces](#traces).
+The client workspace is [client/](../client). `client` spawns `gateway` over stdio, sends `initialize` and `tools/list`, and prints `count_words` and `most_common_word`. When you pass a prompt, `client` asks `grok-4.7` and runs each tool call through the gateway. The client library has a stubbed tool-calling loop. The stub calls `count_words` once, then returns `The text has N words.` The loop returns an error after 4 turns when the stub has not returned a final answer. The loop writes a JSONL trace, retries a transient failure once, and stops for approval as described in [Traces](#traces). Client tests and evals still use those stubs.
 
 ## Format
 

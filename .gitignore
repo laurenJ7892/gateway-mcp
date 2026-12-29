@@ -7,3 +7,5 @@ __pycache__/
 target/
 client/logs/
 logs/
+.env
+client/.env

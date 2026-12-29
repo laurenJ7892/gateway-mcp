@@ -7,16 +7,18 @@ use rmcp::model::{CallToolRequestParams, CallToolResult, ClientConfig, Paginated
 use rmcp::service::{RoleClient, RunningService};
 use serde_json::{Map, Value, json};
 
+use crate::errors::{TIMEOUT_CODE, ToolFields};
+use crate::retry::{CallResult, carry_out};
 use crate::{
-    ClientError, GRANT_ARGUMENT, GRANT_TOKEN, TempRequest, Transcript, connect, content_text,
-    log_directory, now_secs, replace_private_file, stop, write_private_file,
+    ClientError, GRANT_ARGUMENT, GRANT_TOKEN, LiveModel, MODEL, SYSTEM, TempRequest, Transcript,
+    connect, content_text, log_directory, now_secs, replace_private_file, stop, write_private_file,
 };
 
 /// Cap on model turns.
 pub const MAX_TURNS: usize = 4;
 
 /// Gateway code when a registered tool needs a person to approve the call.
-pub const NEEDS_APPROVAL_CODE: i32 = -32005;
+pub const NEEDS_APPROVAL_CODE: i32 = crate::errors::NEEDS_APPROVAL_CODE;
 
 /// Yes or no for one approval refusal.
 pub type Approve<'a> = &'a mut dyn FnMut(&str, &Map<String, Value>) -> bool;
@@ -35,11 +37,16 @@ pub struct ToolCall {
     pub id: String,
     pub name: String,
     pub arguments: Map<String, Value>,
+    pub raw_arguments: String,
+    pub error: Option<String>,
 }
 
 /// One message kept for the next model turn.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Message {
+    System {
+        content: String,
+    },
     User {
         content: String,
     },
@@ -120,7 +127,7 @@ impl MostCommonWordStub {
             )]));
         }
         let Some(Message::Tool { content, .. }) = messages.last() else {
-            return Err(ClientError::new(
+            return Err(ClientError::loop_error(
                 "The stub expected a most_common_word result.",
             ));
         };
@@ -157,7 +164,9 @@ impl ToolOutputCallStub {
         }
         if self.turn == 2 {
             let Some(Message::Tool { content, .. }) = messages.last() else {
-                return Err(ClientError::new("The stub expected a count_words result."));
+                return Err(ClientError::loop_error(
+                    "The stub expected a count_words result.",
+                ));
             };
             return Ok(ModelTurn::Calls(vec![count_words_call("call-2", content)]));
         }
@@ -237,14 +246,64 @@ where
     run_loop_with(gateway, prompt, model_turn, max_turns, &log, &mut approve).await
 }
 
+/// Asks the live model, then prints nothing. The caller writes the answer.
+pub async fn run_prompt(
+    gateway: &Path,
+    prompt: &str,
+    api_key: &str,
+    tries: usize,
+    log: &Transcript,
+) -> Result<String, ClientError> {
+    let model = match LiveModel::build(api_key) {
+        Ok(model) => model,
+        Err(error) => {
+            let _ = log.final_error(&error);
+            return Err(error);
+        }
+    };
+    let mut approve = confirm_approval;
+    run_loop_with_model(
+        gateway,
+        prompt,
+        |messages, tools| model.turn(messages, tools),
+        tries,
+        log,
+        &mut approve,
+        MODEL,
+        SYSTEM,
+        true,
+    )
+    .await
+}
+
 /// Runs the loop and writes the transcript to `log`.
 pub async fn run_loop_with<F>(
+    gateway: &Path,
+    prompt: &str,
+    model_turn: F,
+    max_turns: usize,
+    log: &Transcript,
+    approve: Approve<'_>,
+) -> Result<String, ClientError>
+where
+    F: FnMut(&[Message], &[ListedTool]) -> Result<ModelTurn, ClientError>,
+{
+    run_loop_with_model(
+        gateway, prompt, model_turn, max_turns, log, approve, "stub", "", false,
+    )
+    .await
+}
+
+async fn run_loop_with_model<F>(
     gateway: &Path,
     prompt: &str,
     mut model_turn: F,
     max_turns: usize,
     log: &Transcript,
     approve: Approve<'_>,
+    model_name: &str,
+    instructions: &str,
+    live: bool,
 ) -> Result<String, ClientError>
 where
     F: FnMut(&[Message], &[ListedTool]) -> Result<ModelTurn, ClientError>,
@@ -260,6 +319,9 @@ where
         max_turns,
         log,
         approve,
+        model_name,
+        instructions,
+        live,
     )
     .await;
     let outcome = match outcome {
@@ -268,7 +330,7 @@ where
             Ok(text)
         }
         Err(error) => {
-            let _ = log.final_error(&error.to_string());
+            let _ = log.final_error(&error);
             Err(error)
         }
     };
@@ -287,20 +349,30 @@ async fn converse<F>(
     max_turns: usize,
     log: &Transcript,
     approve: Approve<'_>,
+    model_name: &str,
+    instructions: &str,
+    live: bool,
 ) -> Result<String, ClientError>
 where
     F: FnMut(&[Message], &[ListedTool]) -> Result<ModelTurn, ClientError>,
 {
     let tools = list_tools(running).await?;
-    log.tools_listed(&tools)?;
+    log.tools_listed(&tools, model_name, instructions)?;
     log.user_request()?;
     let mut prior_outputs = Vec::new();
-    let mut messages = vec![Message::User {
-        content: prompt.to_string(),
-    }];
-    if max_turns == 0 {
-        return Err(ClientError::new(pending_stop_message(0, &[])));
+    let mut messages = Vec::new();
+    if live {
+        messages.push(Message::System {
+            content: instructions.to_string(),
+        });
     }
+    messages.push(Message::User {
+        content: prompt.to_string(),
+    });
+    if max_turns == 0 {
+        return Err(ClientError::loop_error(pending_stop_message(0, &[])));
+    }
+    let mut repairs = 0;
     for turn in 1..=max_turns {
         let reply = model_turn(&messages, &tools)?;
         match reply {
@@ -319,11 +391,21 @@ where
                     tool_calls: calls.clone(),
                 });
                 if turn == max_turns {
-                    return Err(ClientError::new(pending_stop_message(max_turns, &calls)));
+                    return Err(ClientError::loop_error(pending_stop_message(
+                        max_turns, &calls,
+                    )));
                 }
                 for call in calls {
-                    let content =
-                        carry_out(running, request_file, prompt, &call, turn, log, approve).await?;
+                    let (content, next_repairs) = carry_out(
+                        &call,
+                        || call_listed_tool(running, request_file, prompt, &call),
+                        log,
+                        turn,
+                        approve,
+                        repairs,
+                    )
+                    .await?;
+                    repairs = next_repairs;
                     prior_outputs.push(content.clone());
                     messages.push(Message::Tool {
                         tool_call_id: call.id,
@@ -333,7 +415,9 @@ where
             }
         }
     }
-    Err(ClientError::new("The loop ended without a final answer."))
+    Err(ClientError::loop_error(
+        "The loop ended without a final answer.",
+    ))
 }
 
 async fn list_tools(
@@ -348,7 +432,7 @@ async fn list_tools(
         let listed = running
             .list_tools(params)
             .await
-            .map_err(|error| ClientError::new(format!("tools/list failed: {error}")))?;
+            .map_err(|error| ClientError::gateway(format!("tools/list failed: {error}")))?;
         for tool in listed.tools {
             tools.push(ListedTool {
                 name: tool.name.to_string(),
@@ -366,18 +450,12 @@ async fn list_tools(
     }
 }
 
-struct CallOutcome {
-    text: String,
-    ok: bool,
-    code: Option<i32>,
-}
-
 async fn call_listed_tool(
     running: &RunningService<RoleClient, ClientConfig>,
     request_file: &Path,
     prompt: &str,
     call: &ToolCall,
-) -> Result<CallOutcome, ClientError> {
+) -> Result<CallResult, ClientError> {
     let mut arguments = call.arguments.clone();
     arguments.remove(GRANT_ARGUMENT);
     replace_grant(request_file, prompt, &call.name, &arguments, GRANT_TOKEN)?;
@@ -389,44 +467,26 @@ async fn call_listed_tool(
         .call_tool(CallToolRequestParams::new(call.name.clone()).with_arguments(arguments))
         .await
     {
-        Ok(result) => Ok(CallOutcome {
-            ok: result.is_error != Some(true),
-            text: tool_result_text(&result),
-            code: None,
-        }),
-        Err(error) => Ok(CallOutcome {
-            text: service_error_message(&error),
-            ok: false,
-            code: service_error_code(&error),
-        }),
+        Ok(result) => {
+            let text = tool_result_text(&result);
+            let is_error = result.is_error == Some(true);
+            Ok(CallResult {
+                fields: if is_error {
+                    ToolFields::failure(None, text.clone(), true)
+                } else {
+                    ToolFields::success(text.clone())
+                },
+                text,
+            })
+        }
+        Err(error) => {
+            let (code, text) = service_error_fields(&error);
+            Ok(CallResult {
+                fields: ToolFields::failure(code, text.clone(), false),
+                text,
+            })
+        }
     }
-}
-
-async fn carry_out(
-    running: &RunningService<RoleClient, ClientConfig>,
-    request_file: &Path,
-    prompt: &str,
-    call: &ToolCall,
-    turn: usize,
-    log: &Transcript,
-    approve: Approve<'_>,
-) -> Result<String, ClientError> {
-    let outcome = call_listed_tool(running, request_file, prompt, call).await?;
-    log.tool_result(turn, &call.name, outcome.ok, outcome.code)?;
-    if outcome.code != Some(NEEDS_APPROVAL_CODE) {
-        return Ok(outcome.text);
-    }
-    let allowed = approve(&call.name, &call.arguments);
-    log.approval(turn, &call.name, allowed)?;
-    if !allowed {
-        return Err(ClientError::new(format!("Declined {}.", call.name)));
-    }
-    let retried = call_listed_tool(running, request_file, prompt, call).await?;
-    log.tool_result(turn, &call.name, retried.ok, retried.code)?;
-    if retried.code == Some(NEEDS_APPROVAL_CODE) {
-        return Err(ClientError::new(retried.text));
-    }
-    Ok(retried.text)
 }
 
 /// Read yes or no from stdin. Return true only for yes.
@@ -454,17 +514,13 @@ pub fn confirm_approval(name: &str, arguments: &Map<String, Value>) -> bool {
     }
 }
 
-fn service_error_code(error: &rmcp::ServiceError) -> Option<i32> {
+fn service_error_fields(error: &rmcp::ServiceError) -> (Option<i32>, String) {
     match error {
-        rmcp::ServiceError::McpError(data) => Some(data.code.0),
-        _ => None,
-    }
-}
-
-fn service_error_message(error: &rmcp::ServiceError) -> String {
-    match error {
-        rmcp::ServiceError::McpError(data) => data.message.to_string(),
-        other => other.to_string(),
+        rmcp::ServiceError::McpError(data) => (Some(data.code.0), data.message.to_string()),
+        rmcp::ServiceError::Timeout { .. } => {
+            (Some(TIMEOUT_CODE), "Request timed out.".to_string())
+        }
+        other => (None, other.to_string()),
     }
 }
 
@@ -518,22 +574,27 @@ fn most_common_word_call(id: &str, prompt: &str) -> ToolCall {
 fn text_call(id: &str, name: &str, prompt: &str) -> ToolCall {
     let mut arguments = Map::new();
     arguments.insert("text".to_string(), Value::String(prompt.to_string()));
+    let raw_arguments = serde_json::to_string(&arguments).unwrap_or_else(|_| "{}".to_string());
     ToolCall {
         id: id.to_string(),
         name: name.to_string(),
         arguments,
+        raw_arguments,
+        error: None,
     }
 }
 
 fn last_count(messages: &[Message]) -> Result<u64, ClientError> {
     let Some(Message::Tool { content, .. }) = messages.last() else {
-        return Err(ClientError::new("The stub expected a count_words result."));
+        return Err(ClientError::loop_error(
+            "The stub expected a count_words result.",
+        ));
     };
     let value: Value = serde_json::from_str(content).map_err(|error| {
-        ClientError::new(format!("The stub could not read the word count: {error}"))
+        ClientError::loop_error(format!("The stub could not read the word count: {error}"))
     })?;
     value
         .get("count")
         .and_then(Value::as_u64)
-        .ok_or_else(|| ClientError::new("The stub expected structured_content with count."))
+        .ok_or_else(|| ClientError::loop_error("The stub expected structured_content with count."))
 }
