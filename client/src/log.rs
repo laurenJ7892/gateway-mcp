@@ -65,14 +65,19 @@ pub struct Transcript {
 impl Transcript {
     /// Create one JSONL file in `directory`.
     ///
-    /// The directory mode is `0700`. The file mode is `0600`.
+    /// A directory created here has mode `0700`. An existing directory keeps
+    /// its mode. The file mode is `0600`.
     pub fn create(directory: &Path) -> Result<Self, ClientError> {
-        fs::create_dir_all(directory)
-            .map_err(|error| ClientError::log(format!("Could not write the log: {error}")))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(directory, fs::Permissions::from_mode(0o700))
+        if !directory.exists() {
+            let mut builder = fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder
+                .create(directory)
                 .map_err(|error| ClientError::log(format!("Could not write the log: {error}")))?;
         }
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -233,8 +238,14 @@ impl Transcript {
         let mut line = serde_json::to_string(&record)
             .map_err(|error| ClientError::log(format!("Could not write the log: {error}")))?;
         line.push('\n');
-        let mut file = OpenOptions::new()
-            .append(true)
+        let mut options = OpenOptions::new();
+        options.append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut file = options
             .open(&self.path)
             .map_err(|error| ClientError::log(format!("Could not write the log: {error}")))?;
         file.write_all(line.as_bytes())
@@ -291,5 +302,46 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(dir_mode, 0o700);
         assert_eq!(file_mode, 0o600);
+    }
+
+    #[test]
+    fn existing_log_directory_keeps_its_mode() {
+        let dir = std::env::temp_dir().join(format!(
+            "gateway-client-log-existing-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        fs::create_dir_all(&dir).expect("dir");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).expect("chmod");
+        let log = Transcript::create(&dir).expect("transcript");
+        let dir_mode = fs::metadata(&dir).expect("dir").permissions().mode() & 0o777;
+        let _ = fs::remove_dir_all(&dir);
+        let _ = log;
+        assert_eq!(dir_mode, 0o755);
+    }
+
+    #[test]
+    fn append_refuses_a_symlink() {
+        let dir = std::env::temp_dir().join(format!(
+            "gateway-client-log-symlink-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        let log = Transcript::create(&dir).expect("transcript");
+        let target = dir.join("other.jsonl");
+        fs::write(&target, b"").expect("target");
+        fs::remove_file(log.path()).expect("remove log");
+        std::os::unix::fs::symlink(&target, log.path()).expect("symlink");
+        let error = log.user_request().expect_err("symlink");
+        let followed = fs::read_to_string(&target).expect("target text");
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(error.source(), crate::Source::Log);
+        assert!(followed.is_empty());
     }
 }

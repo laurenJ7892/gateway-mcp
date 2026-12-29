@@ -903,10 +903,11 @@ async fn run_later_call_from_tool_output() -> Result<(), String> {
     let _ = fs::remove_dir_all(&dir);
     match outcome {
         Err(_) => return Err("source label loop timed out".to_string()),
-        Ok(Err(error)) if !error.message().contains("not in the user request") => {
-            return Err(error.to_string());
+        Ok(Err(error)) if error.message().contains("not in the user request") => {}
+        Ok(Err(error)) => return Err(error.to_string()),
+        Ok(Ok(_)) => {
+            return Err("later call was allowed".to_string());
         }
-        Ok(Err(_)) | Ok(Ok(_)) => {}
     }
     let events = events?;
     let calls: Vec<&Value> = events

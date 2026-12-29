@@ -2,23 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-fn build_gateway() -> PathBuf {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../gateway/rust/Cargo.toml");
-    let manifest = manifest
-        .canonicalize()
-        .expect("gateway/rust/Cargo.toml exists");
-    let status = Command::new("cargo")
-        .args(["build", "--bin", "gateway", "--manifest-path"])
-        .arg(&manifest)
-        .env_remove("CARGO_TARGET_DIR")
-        .status()
-        .expect("cargo build gateway");
-    assert!(status.success(), "gateway build failed");
-    manifest
-        .parent()
-        .expect("gateway/rust")
-        .join("target/debug/gateway")
-}
+mod common;
 
 fn build_client() -> PathBuf {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
@@ -34,7 +18,7 @@ fn build_client() -> PathBuf {
 
 #[test]
 fn prompt_without_api_key_asks_to_set_the_key() {
-    let gateway = build_gateway();
+    let gateway = common::build_gateway();
     let client = build_client();
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)

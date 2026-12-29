@@ -38,9 +38,7 @@ impl LiveModel {
         messages: &[Message],
         tools: &[ListedTool],
     ) -> Result<ModelTurn, ClientError> {
-        tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current().block_on(self.ask(messages, tools))
-        })
+        block_on_from_sync(self.ask(messages, tools))?
     }
 
     async fn ask(
@@ -159,7 +157,32 @@ fn parse_reply(payload: &Value) -> Result<ModelTurn, ClientError> {
     if calls.is_empty() {
         Ok(ModelTurn::Final(content.unwrap_or_default()))
     } else {
-        Ok(ModelTurn::Calls(calls))
+        Ok(ModelTurn::Calls { content, calls })
+    }
+}
+
+/// Block on `fut` from a synchronous model turn.
+fn block_on_from_sync<T: Send>(
+    fut: impl std::future::Future<Output = T> + Send,
+) -> Result<T, ClientError> {
+    let handle = tokio::runtime::Handle::try_current()
+        .map_err(|error| ClientError::model(error.to_string()))?;
+    match handle.runtime_flavor() {
+        tokio::runtime::RuntimeFlavor::MultiThread => {
+            Ok(tokio::task::block_in_place(|| handle.block_on(fut)))
+        }
+        _ => std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|error| ClientError::model(error.to_string()))?;
+                    Ok(runtime.block_on(fut))
+                })
+                .join()
+                .unwrap_or_else(|_| Err(ClientError::model("The model thread panicked.")))
+        }),
     }
 }
 
@@ -294,12 +317,44 @@ mod tests {
             }]
         });
         match parse_reply(&payload).expect("reply") {
-            ModelTurn::Calls(calls) => {
+            ModelTurn::Calls { content, calls } => {
+                assert!(content.is_none());
                 assert_eq!(calls[0].name, "count_words");
                 assert_eq!(calls[0].arguments["text"], "one two three");
                 assert!(calls[0].error.is_none());
             }
             ModelTurn::Final(_) => panic!("expected tool calls"),
         }
+    }
+
+    #[test]
+    fn parse_reply_keeps_text_sent_with_tool_calls() {
+        let payload = json!({
+            "choices": [{
+                "message": {
+                    "content": "I will count the words.",
+                    "tool_calls": [{
+                        "id": "call-1",
+                        "function": {
+                            "name": "count_words",
+                            "arguments": "{\"text\":\"one two three\"}"
+                        }
+                    }]
+                }
+            }]
+        });
+        match parse_reply(&payload).expect("reply") {
+            ModelTurn::Calls { content, calls } => {
+                assert_eq!(content.as_deref(), Some("I will count the words."));
+                assert_eq!(calls[0].name, "count_words");
+            }
+            ModelTurn::Final(_) => panic!("expected tool calls"),
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn block_on_from_sync_runs_on_a_current_thread_runtime() {
+        let value = block_on_from_sync(async { 7 }).expect("block");
+        assert_eq!(value, 7);
     }
 }

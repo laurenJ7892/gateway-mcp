@@ -1,6 +1,5 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gateway_client::{
@@ -9,23 +8,7 @@ use gateway_client::{
 };
 use serde_json::Value;
 
-fn build_gateway() -> PathBuf {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../gateway/rust/Cargo.toml");
-    let manifest = manifest
-        .canonicalize()
-        .expect("gateway/rust/Cargo.toml exists");
-    let status = Command::new("cargo")
-        .args(["build", "--bin", "gateway", "--manifest-path"])
-        .arg(&manifest)
-        .env_remove("CARGO_TARGET_DIR")
-        .status()
-        .expect("cargo build gateway");
-    assert!(status.success(), "gateway build failed");
-    manifest
-        .parent()
-        .expect("gateway/rust")
-        .join("target/debug/gateway")
-}
+mod common;
 
 #[tokio::test]
 async fn two_turn_count_words_returns_the_stub_answer() {
@@ -33,7 +16,7 @@ async fn two_turn_count_words_returns_the_stub_answer() {
     let mut stub = CountWordsStub::new(prompt);
     let answer = tokio::time::timeout(
         Duration::from_secs(15),
-        run_loop(&build_gateway(), prompt, |messages, tools| {
+        run_loop(&common::build_gateway(), prompt, |messages, tools| {
             stub.turn(messages, tools)
         }),
     )
@@ -49,7 +32,7 @@ async fn turn_cap_stops_a_looping_stub() {
     let mut stub = LoopingCountWordsStub::new(prompt);
     let error = tokio::time::timeout(
         Duration::from_secs(15),
-        run_loop(&build_gateway(), prompt, |messages, tools| {
+        run_loop(&common::build_gateway(), prompt, |messages, tools| {
             stub.turn(messages, tools)
         }),
     )
@@ -103,7 +86,7 @@ async fn stub_run_writes_a_private_trace_without_the_prompt() {
     let answer = tokio::time::timeout(
         Duration::from_secs(15),
         run_loop_with(
-            &build_gateway(),
+            &common::build_gateway(),
             prompt,
             |messages, tools| stub.turn(messages, tools),
             MAX_TURNS,
@@ -163,7 +146,7 @@ async fn later_call_from_tool_output_is_labelled_untrusted() {
     let outcome = tokio::time::timeout(
         Duration::from_secs(15),
         run_loop_with(
-            &build_gateway(),
+            &common::build_gateway(),
             prompt,
             |messages, tools| stub.turn(messages, tools),
             MAX_TURNS,
@@ -176,12 +159,11 @@ async fn later_call_from_tool_output_is_labelled_untrusted() {
     let events = read_events(log.path());
     let _ = fs::remove_dir_all(&dir);
 
-    if let Err(error) = &outcome {
-        assert!(
-            error.message().contains("not in the user request"),
-            "later call should stop on grounding, got {error}"
-        );
-    }
+    let error = outcome.expect_err("later call should stop on grounding");
+    assert!(
+        error.message().contains("not in the user request"),
+        "later call should stop on grounding, got {error}"
+    );
     let calls: Vec<&Value> = events
         .iter()
         .filter(|event| event["event"] == "model_response")
@@ -203,7 +185,7 @@ async fn declined_approval_stops_before_another_reply() {
     let error = tokio::time::timeout(
         Duration::from_secs(15),
         run_loop_with(
-            &build_gateway(),
+            &common::build_gateway(),
             prompt,
             |messages, tools| stub.turn(messages, tools),
             MAX_TURNS,
@@ -252,7 +234,7 @@ async fn approved_call_is_retried_once_and_stops_on_a_second_refusal() {
     let error = tokio::time::timeout(
         Duration::from_secs(15),
         run_loop_with(
-            &build_gateway(),
+            &common::build_gateway(),
             prompt,
             |messages, tools| stub.turn(messages, tools),
             MAX_TURNS,
@@ -300,7 +282,7 @@ impl InvalidArgsStub {
     ) -> Result<gateway_client::ModelTurn, gateway_client::ClientError> {
         self.turn += 1;
         if self.turn == 1 {
-            return Ok(gateway_client::ModelTurn::Calls(vec![
+            return Ok(gateway_client::ModelTurn::calls(vec![
                 gateway_client::ToolCall {
                     id: "call-1".to_string(),
                     name: "count_words".to_string(),
@@ -325,7 +307,7 @@ async fn invalid_arguments_skip_the_gateway() {
     let answer = tokio::time::timeout(
         Duration::from_secs(15),
         run_loop_with(
-            &build_gateway(),
+            &common::build_gateway(),
             prompt,
             |messages, tools| stub.turn(messages, tools),
             MAX_TURNS,
@@ -346,4 +328,82 @@ async fn invalid_arguments_skip_the_gateway() {
         .expect("tool_result");
     assert_eq!(result["kind"], "arguments");
     assert!(result.get("message").is_none());
+}
+
+struct TextThenCallStub {
+    prompt: String,
+    turn: usize,
+    seen: Vec<Vec<Message>>,
+}
+
+impl TextThenCallStub {
+    fn turn(
+        &mut self,
+        messages: &[Message],
+        _tools: &[gateway_client::ListedTool],
+    ) -> Result<gateway_client::ModelTurn, gateway_client::ClientError> {
+        self.turn += 1;
+        self.seen.push(messages.to_vec());
+        if self.turn == 1 {
+            return Ok(gateway_client::ModelTurn::Calls {
+                content: Some("I will count the words.".to_string()),
+                calls: vec![gateway_client::ToolCall {
+                    id: "call-1".to_string(),
+                    name: "count_words".to_string(),
+                    arguments: {
+                        let mut arguments = serde_json::Map::new();
+                        arguments.insert(
+                            "text".to_string(),
+                            serde_json::Value::String(self.prompt.clone()),
+                        );
+                        arguments
+                    },
+                    raw_arguments: format!("{{\"text\":\"{}\"}}", self.prompt),
+                    error: None,
+                }],
+            });
+        }
+        Ok(gateway_client::ModelTurn::Final(
+            "The text has 3 words.".to_string(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn assistant_text_stays_with_tool_calls() {
+    let prompt = "one two three";
+    let dir = scratch_log_dir();
+    let log = Transcript::create(&dir).expect("transcript");
+    let mut stub = TextThenCallStub {
+        prompt: prompt.to_string(),
+        turn: 0,
+        seen: Vec::new(),
+    };
+    let answer = tokio::time::timeout(
+        Duration::from_secs(15),
+        run_loop_with(
+            &common::build_gateway(),
+            prompt,
+            |messages, tools| stub.turn(messages, tools),
+            MAX_TURNS,
+            &log,
+            &mut |_, _| false,
+        ),
+    )
+    .await
+    .expect("loop timed out")
+    .expect("stub loop");
+    let events = read_events(log.path());
+    let _ = fs::remove_dir_all(&dir);
+
+    assert_eq!(answer, "The text has 3 words.");
+    assert_eq!(events[2]["content"], "I will count the words.");
+    let second = stub.seen.get(1).expect("second model turn");
+    assert!(second.iter().any(|message| matches!(
+        message,
+        Message::Assistant {
+            content: Some(text),
+            ..
+        } if text == "I will count the words."
+    )));
 }

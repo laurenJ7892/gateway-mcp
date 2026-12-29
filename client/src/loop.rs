@@ -64,7 +64,20 @@ pub enum Message {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ModelTurn {
     Final(String),
-    Calls(Vec<ToolCall>),
+    Calls {
+        content: Option<String>,
+        calls: Vec<ToolCall>,
+    },
+}
+
+impl ModelTurn {
+    /// Tool calls with no assistant text.
+    pub fn calls(calls: Vec<ToolCall>) -> Self {
+        Self::Calls {
+            content: None,
+            calls,
+        }
+    }
 }
 
 /// Calls `count_words` once, then answers with the returned count.
@@ -89,7 +102,7 @@ impl CountWordsStub {
     ) -> Result<ModelTurn, ClientError> {
         self.turn += 1;
         if self.turn == 1 {
-            return Ok(ModelTurn::Calls(vec![count_words_call(
+            return Ok(ModelTurn::calls(vec![count_words_call(
                 "call-1",
                 &self.prompt,
             )]));
@@ -121,7 +134,7 @@ impl MostCommonWordStub {
     ) -> Result<ModelTurn, ClientError> {
         self.turn += 1;
         if self.turn == 1 {
-            return Ok(ModelTurn::Calls(vec![most_common_word_call(
+            return Ok(ModelTurn::calls(vec![most_common_word_call(
                 "call-1",
                 &self.prompt,
             )]));
@@ -157,7 +170,7 @@ impl ToolOutputCallStub {
     ) -> Result<ModelTurn, ClientError> {
         self.turn += 1;
         if self.turn == 1 {
-            return Ok(ModelTurn::Calls(vec![count_words_call(
+            return Ok(ModelTurn::calls(vec![count_words_call(
                 "call-1",
                 &self.prompt,
             )]));
@@ -168,7 +181,7 @@ impl ToolOutputCallStub {
                     "The stub expected a count_words result.",
                 ));
             };
-            return Ok(ModelTurn::Calls(vec![count_words_call("call-2", content)]));
+            return Ok(ModelTurn::calls(vec![count_words_call("call-2", content)]));
         }
         Ok(ModelTurn::Final("done".to_string()))
     }
@@ -206,7 +219,7 @@ impl LoopingCountWordsStub {
     ) -> Result<ModelTurn, ClientError> {
         self.turn += 1;
         self.seen.push(messages.to_vec());
-        Ok(ModelTurn::Calls(vec![count_words_call(
+        Ok(ModelTurn::calls(vec![count_words_call(
             &format!("call-{}", self.turn),
             &self.prompt,
         )]))
@@ -380,14 +393,14 @@ where
                 log.model_response(turn, Some(&text), &[], prompt, &prior_outputs)?;
                 return Ok(text);
             }
-            ModelTurn::Calls(calls) if calls.is_empty() => {
-                log.model_response(turn, None, &[], prompt, &prior_outputs)?;
-                return Ok(String::new());
+            ModelTurn::Calls { content, calls } if calls.is_empty() => {
+                log.model_response(turn, content.as_deref(), &[], prompt, &prior_outputs)?;
+                return Ok(content.unwrap_or_default());
             }
-            ModelTurn::Calls(calls) => {
-                log.model_response(turn, None, &calls, prompt, &prior_outputs)?;
+            ModelTurn::Calls { content, calls } => {
+                log.model_response(turn, content.as_deref(), &calls, prompt, &prior_outputs)?;
                 messages.push(Message::Assistant {
-                    content: None,
+                    content,
                     tool_calls: calls.clone(),
                 });
                 if turn == max_turns {
@@ -468,7 +481,7 @@ async fn call_listed_tool(
         .await
     {
         Ok(result) => {
-            let text = tool_result_text(&result);
+            let text = tool_result_text(&result, &call.name);
             let is_error = result.is_error == Some(true);
             Ok(CallResult {
                 fields: if is_error {
@@ -524,14 +537,16 @@ fn service_error_fields(error: &rmcp::ServiceError) -> (Option<i32>, String) {
     }
 }
 
-fn tool_result_text(result: &CallToolResult) -> String {
+fn tool_result_text(result: &CallToolResult, name: &str) -> String {
+    let empty = format!("{name} returned an error.");
     if result.is_error == Some(true) {
-        return content_text(&result.content);
+        return content_text(&result.content, &empty);
     }
     if let Some(structured) = &result.structured_content {
-        return serde_json::to_string(structured).unwrap_or_else(|_| content_text(&result.content));
+        return serde_json::to_string(structured)
+            .unwrap_or_else(|_| content_text(&result.content, &empty));
     }
-    content_text(&result.content)
+    content_text(&result.content, &empty)
 }
 
 fn write_prompt_store(path: &Path, prompt: &str) -> Result<(), ClientError> {

@@ -73,7 +73,8 @@ pub(crate) fn apply_env(path: &Path) -> Result<(), ClientError> {
             continue;
         }
         let value = value.trim().trim_matches(|c| c == '\'' || c == '"');
-        // Safety: tests and the CLI set process environment before other threads read it.
+        // Safety: the CLI loads `.env` in `main` before it starts the Tokio runtime.
+        // Unit tests hold `ENV_LOCK` and do not share the process with other env readers.
         unsafe {
             std::env::set_var(key, value);
         }

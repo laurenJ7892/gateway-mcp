@@ -1,8 +1,24 @@
 use gateway_client::{ClientError, Transcript, load_env, log_directory, read_config};
 
-#[tokio::main]
-async fn main() {
-    let code = match run().await {
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if !args.is_empty() {
+        if let Err(error) = load_env() {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+    }
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+    };
+    let code = match runtime.block_on(run(args)) {
         Ok(()) => 0,
         Err(error) => {
             eprintln!("{error}");
@@ -12,16 +28,14 @@ async fn main() {
     std::process::exit(code);
 }
 
-async fn run() -> Result<(), ClientError> {
+async fn run(args: Vec<String>) -> Result<(), ClientError> {
     let gateway = gateway_client::gateway_binary(None)?;
-    let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
         for name in gateway_client::list_tool_names(&gateway).await? {
             println!("{name}");
         }
         return Ok(());
     }
-    load_env()?;
     let log = Transcript::create(&log_directory()?)?;
     let outcome = async {
         let settings = read_config()?;

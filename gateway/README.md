@@ -85,7 +85,7 @@ The command tests the server and the grant file the hooks write. The evals are i
 cargo test --manifest-path ../client/Cargo.toml
 ```
 
-The command tests the client loop, the JSONL trace, the approval stop, retry classification, and the prompt CLI.
+The command tests the client loop, the JSONL trace, the approval stop, retry classification, the prompt CLI, and `build_gateway`.
 
 ## Rules
 
@@ -216,11 +216,11 @@ pass  later call labelled untrusted when text comes from tool output
 
 Recorded calls are in `traces/`. [First call](traces/first-call.md) records one `count_words` call and three failed calls on 27 October 2026. [Word count response](traces/word-count-response.md) records those calls again on 31 October 2026. [Most common word response](traces/most-common-word-response.md) records one `most_common_word` call and three failed calls on 11 November 2026.
 
-The client loop writes one JSONL file per run in [client/logs](../client/logs). The directory mode is `0700`. The file mode is `0600`. Each line is one JSON object. The `event` field is `tools_listed`, `user_request`, `model_response`, `tool_result`, `approval`, or `final`. The file has no prompt and no tool arguments. A `tool_result` line records the tool name, `ok`, `code`, and `kind`. It has no `content`, no `message`, and no `structured_content`.
+The client loop writes one JSONL file per run in [client/logs](../client/logs). If the client creates the log directory, the mode is `0700`. An existing directory keeps its mode. The file mode is `0600`. Each line is one JSON object. The `event` field is `tools_listed`, `user_request`, `model_response`, `tool_result`, `approval`, or `final`. The file has no prompt and no tool arguments. A `tool_result` line records the tool name, `ok`, `code`, and `kind`. It has no `content`, no `message`, and no `structured_content`.
 
 `user_request` is labelled `source: user_request` and `trust: trusted`. A tool call whose `text` equals the user request is labelled the same way. A tool result is labelled `source: tool_output` and `trust: untrusted`. A later tool call whose `text` comes from that result is labelled `source: tool_output` and `trust: untrusted`.
 
-When `most_common_word` returns `-32005`, the loop asks once. `y` or `yes` retries that call once. `n`, `no`, and an end of file stop the run with `Declined most_common_word.` Client approval is not `ApprovalGate`. `ApprovalGate` still refuses `most_common_word`. A pin refusal, a read-only refusal, or a grounding refusal stops the run.
+When `most_common_word` returns `-32005`, the loop asks once. `y` or `yes` retries that call once. `n`, `no`, and an end of file stop the run with `Declined most_common_word.` The client asks on stdin. `ApprovalGate` still refuses `most_common_word`. A pin refusal, a read-only refusal, or a grounding refusal stops the run.
 
 ## Decisions
 

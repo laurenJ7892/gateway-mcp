@@ -110,7 +110,10 @@ pub async fn count_words(gateway: &Path, text: &str) -> Result<String, ClientErr
     };
     stop(running).await?;
     if result.is_error == Some(true) {
-        return Err(ClientError::gateway(content_text(&result.content)));
+        return Err(ClientError::gateway(content_text(
+            &result.content,
+            "count_words returned an error.",
+        )));
     }
     let Some(structured) = result.structured_content else {
         return Err(ClientError::gateway(
@@ -126,6 +129,7 @@ async fn connect(
     request_file: &Path,
 ) -> Result<RunningService<RoleClient, ClientConfig>, ClientError> {
     let transport = TokioChildProcess::new(Command::new(gateway).configure(|command| {
+        command.env_remove("XAI_API_KEY");
         command.env("GATEWAY_USER_REQUEST_FILE", request_file);
     }))
     .map_err(|error| {
@@ -149,13 +153,13 @@ async fn stop(running: RunningService<RoleClient, ClientConfig>) -> Result<(), C
     Ok(())
 }
 
-fn content_text(content: &[rmcp::model::ContentBlock]) -> String {
+fn content_text(content: &[rmcp::model::ContentBlock], empty: &str) -> String {
     let parts: Vec<&str> = content
         .iter()
         .filter_map(|block| block.as_text().map(|text| text.text.as_str()))
         .collect();
     if parts.is_empty() {
-        "count_words returned an error.".to_string()
+        empty.to_string()
     } else {
         parts.join("\n")
     }
